@@ -1,0 +1,36 @@
+{% extends 'base.html' %}
+{# One generic page for every share: no title, names or counts. Everything specific is in the encrypted index. #}
+{% block title %}Shared photos · {{ site.title }}{% endblock %}
+{% block description %}{% endblock %}
+{% block body_class %}gallery-page share-page{% endblock %}
+{% block head %}
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<script defer src="{{ root }}{{ assets.share_crypto }}"></script>
+<script defer src="{{ root }}{{ assets.share }}"></script>
+{% endblock %}
+{% block header %}
+<header class="site-header"><span class="site-title">{{ site.title }}</span></header>
+{% endblock %}
+{% block main %}
+<div class="share-head" hidden>
+  <h1 class="gallery-title"></h1>
+  <p class="lede share-desc" hidden></p>
+  <p class="share-meta"></p>
+</div>
+<div class="share-status" role="status" aria-live="polite">
+  <noscript>This private gallery is decrypted in your browser and needs JavaScript.</noscript>
+</div>
+<form class="share-lock" hidden autocomplete="off">
+  <label for="share-pw">This gallery is protected by a password.</label>
+  <div class="share-lock-row">
+    <input id="share-pw" type="password" autocomplete="current-password" required>
+    <button type="submit">Open</button>
+  </div>
+  <p class="share-lock-error" hidden></p>
+</form>
+<div class="grid"></div>
+{% endblock %}
+{% block after %}
+{% include '_viewer.html' %}
+{% endblock %}

@@ -41,11 +41,8 @@ class Plan:
         return f'{len(self.uploads)} to upload, {self.unchanged} unchanged, {len(self.deletes)} to delete'
 
 
-def _protected(key: str) -> bool:
-    return key.startswith(PROTECTED_PREFIXES)
-
-
-def make_plan(objects: dict[str, Obj], existing: dict[str, Existing], prune: bool, md5_of=None) -> Plan:
+def make_plan(objects: dict[str, Obj], existing: dict[str, Existing], prune: bool, md5_of=None,
+              protected: tuple = PROTECTED_PREFIXES) -> Plan:
     plan = Plan()
     for key, obj in objects.items():
         ex = existing.get(key)
@@ -61,18 +58,18 @@ def make_plan(objects: dict[str, Obj], existing: dict[str, Existing], prune: boo
         else:
             plan.uploads.append(obj)
     if prune:
-        plan.deletes = sorted(k for k in existing if k not in objects and not _protected(k))
+        plan.deletes = sorted(k for k in existing if k not in objects and not (protected and k.startswith(protected)))
     # Upload order: immutable files, then the marker and other mutable data, pages last.
     plan.uploads.sort(key=lambda o: (0 if o.immutable else 2 if o.key.endswith('.html') else 1, o.key))
     return plan
 
 
-def _check_ownership(existing: dict[str, Existing], adopt: bool, where: str) -> None:
-    ours = MARKER in existing
-    others = [k for k in existing if not _protected(k)]
+def _check_ownership(existing: dict[str, Existing], adopt: bool, where: str, marker: str, protected: tuple) -> None:
+    ours = marker in existing
+    others = [k for k in existing if not (protected and k.startswith(protected))]
     if others and not ours and not adopt:
         raise PublishError(f'{where} already holds {len(others)} file(s) that I-Mage did not publish '
-                           f'(no {MARKER} marker), e.g. {others[0]!r}. Publishing would delete them. '
+                           f'(no {marker} marker), e.g. {others[0]!r}. Publishing would delete them. '
                            f'Use an empty bucket/prefix, or pass --adopt if they really are an old I-Mage site.')
 
 
@@ -104,10 +101,10 @@ class FolderTarget:
         return h.hexdigest()
 
     def sync(self, objects: dict[str, Obj], prune: bool = True, dry_run: bool = False, adopt: bool = False,
-             workers: int = 8, log=print) -> Plan:
+             workers: int = 8, log=print, marker: str = MARKER, protected: tuple = PROTECTED_PREFIXES) -> Plan:
         existing = self.existing()
-        _check_ownership(existing, adopt, self.root)
-        plan = make_plan(objects, existing, prune, self._md5)
+        _check_ownership(existing, adopt, self.root, marker, protected)
+        plan = make_plan(objects, existing, prune, self._md5, protected)
         log(f'{self.root}: {plan.summary()}')
         if dry_run:
             return plan
@@ -117,11 +114,14 @@ class FolderTarget:
             tmp = dest + '.tmp'
             if os.path.lexists(tmp):
                 os.remove(tmp)
-            if obj.path is not None and obj.immutable:
+            src = obj.publishable_path
+            if src is not None and obj.immutable:
+                if os.path.exists(dest) and os.path.samefile(src, dest):
+                    continue  # already this very file (rename() onto a hard link of itself is a no-op)
                 try:
-                    os.link(obj.path, tmp)  # renditions never change in place: share the bytes
+                    os.link(src, tmp)  # renditions never change in place: share the bytes
                 except OSError:
-                    shutil.copyfile(obj.path, tmp)
+                    shutil.copyfile(src, tmp)
             else:
                 with open(tmp, 'wb') as f:
                     f.write(obj.read())
@@ -136,6 +136,10 @@ class FolderTarget:
 
 
 class S3Target:
+    def child(self, sub: str) -> 'S3Target':
+        """The same bucket and client, one folder down (e.g. shares/)."""
+        return S3Target(self.endpoint, '', self.bucket, '', '', prefix=self.prefix + sub, client=self.client)
+
     def __init__(self, endpoint: str, region: str, bucket: str, key: str, secret: str, prefix: str = '', client=None):
         self.bucket = bucket
         self.prefix = prefix.strip('/') + '/' if prefix.strip('/') else ''
@@ -165,17 +169,18 @@ class S3Target:
 
     def _put(self, obj: Obj) -> None:
         args = dict(Bucket=self.bucket, Key=self.prefix + obj.key, ContentType=obj.ctype, CacheControl=obj.cache)
-        if obj.path is not None:
-            with open(obj.path, 'rb') as f:
+        src = obj.publishable_path
+        if src is not None:
+            with open(src, 'rb') as f:
                 self.client.put_object(Body=f, **args)
         else:
             self.client.put_object(Body=obj.read(), **args)
 
     def sync(self, objects: dict[str, Obj], prune: bool = True, dry_run: bool = False, adopt: bool = False,
-             workers: int = 16, log=print) -> Plan:
+             workers: int = 16, log=print, marker: str = MARKER, protected: tuple = PROTECTED_PREFIXES) -> Plan:
         existing = self.existing()
-        _check_ownership(existing, adopt, self.describe())
-        plan = make_plan(objects, existing, prune)
+        _check_ownership(existing, adopt, self.describe(), marker, protected)
+        plan = make_plan(objects, existing, prune, protected=protected)
         log(f'{self.describe()}: {plan.summary()}')
         if dry_run:
             return plan

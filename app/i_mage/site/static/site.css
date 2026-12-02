@@ -131,3 +131,23 @@ html.viewing, html.viewing body { overflow: hidden; }
   opacity: 0; transition: opacity .4s; pointer-events: none;
 }
 .v-zoomlevel.show { opacity: 1; transition-duration: .1s; }
+
+/* ----- encrypted shares ----- */
+.share-meta { color: var(--muted); font-size: .9rem; margin: -.8rem 0 1.4rem; }
+.share-status { color: var(--muted); padding: 2rem 0; max-width: 40rem; }
+.share-status[hidden] { display: none; }
+.share-lock { max-width: 24rem; padding: 2rem 0; }
+.share-lock[hidden] { display: none; }
+.share-lock label { display: block; margin-bottom: .8rem; }
+.share-lock-row { display: flex; gap: .5rem; }
+.share-lock input {
+  flex: 1; min-width: 0; padding: .6rem .75rem; font: inherit; font-size: 16px; /* 16px: no iOS zoom */
+  color: var(--fg); background: var(--card); border: 1px solid var(--border); border-radius: 6px;
+}
+.share-lock input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.share-lock button {
+  padding: .6rem 1.1rem; border: 0; border-radius: 6px; background: var(--fg); color: var(--bg); cursor: pointer; font-weight: 500;
+}
+.share-lock button[disabled] { opacity: .6; cursor: default; }
+.share-lock-error { color: #e5826f; margin: .7rem 0 0; }
+.v-btn[hidden] { display: none; }

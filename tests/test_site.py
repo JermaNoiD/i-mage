@@ -101,13 +101,13 @@ def test_build_is_deterministic_and_incremental(env, capsys):
 def test_making_a_gallery_private_removes_it(env, capsys):
     assert main(['build', '--workers', '1']) == 0
     assert (env['site'] / 'portfolio' / 'index.html').exists()
-    (env['site'] / 'shares').mkdir()
-    (env['site'] / 'shares' / 'keep.bin').write_bytes(b'encrypted share')
+    shares_before = {k: v for k, v in read_tree(env['site']).items() if k.startswith('shares/')}
+    assert 'shares/.i-mage-shares' in shares_before
     (env['library'] / 'portfolio' / 'gallery.yaml').write_text('visibility: private\n')
     assert main(['build', '--workers', '1']) == 0
     tree = read_tree(env['site'])
     assert not any(k.startswith(('portfolio', 'r/')) for k in tree)
-    assert tree['shares/keep.bin'] == b'encrypted share'  # shares are never pruned
+    assert {k: v for k, v in tree.items() if k.startswith('shares/')} == shares_before  # site prune skips shares/
     assert 'Nothing here yet' in tree['index.html'].decode()
     assert not (env['site'] / 'r').exists()  # empty folders cleaned up
 
@@ -267,7 +267,7 @@ def _site_objects(env):
 
     class A:
         workers = 1
-    return _build(Config.from_env(), A())
+    return _build(Config.from_env(), A())[0]
 
 
 def test_s3_sync(env):

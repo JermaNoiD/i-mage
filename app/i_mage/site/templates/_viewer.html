@@ -1,0 +1,19 @@
+<div class="viewer" id="viewer" hidden role="dialog" aria-modal="true" aria-label="Photo viewer">
+  <div class="v-stage">
+    <div class="v-layer"><img class="v-ph" alt=""><img class="v-img" alt=""><div class="v-tiles"></div></div>
+  </div>
+  <div class="v-bar">
+    <span class="v-count"></span>
+    <span class="v-title"></span>
+    <span class="v-actions">
+      <button type="button" class="v-btn v-download" aria-label="Download original" title="Download original" hidden><svg viewBox="0 0 24 24"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></svg></button>
+      <button type="button" class="v-btn v-zoom" aria-label="Zoom" title="Zoom (double-click)"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21M10.5 7.5v6M7.5 10.5h6"/></svg></button>
+      <button type="button" class="v-btn v-info" aria-label="Details" title="Details (i)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/></svg></button>
+      <button type="button" class="v-btn v-close" aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </span>
+  </div>
+  <button type="button" class="v-nav v-prev" aria-label="Previous photo"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+  <button type="button" class="v-nav v-next" aria-label="Next photo"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+  <div class="v-panel" hidden></div>
+  <div class="v-zoomlevel" aria-live="polite"></div>
+</div>

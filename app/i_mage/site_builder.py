@@ -79,6 +79,12 @@ class Obj:
         with open(self.path or '', 'rb') as f:
             return f.read()
 
+    @property
+    def publishable_path(self) -> str | None:
+        """A file whose bytes ARE this object (safe to link/stream as is), else None: use read().
+        Subclasses that transform their source (encryption) must return None."""
+        return self.path if self.data is None else None
+
 
 def _ctype(name: str) -> str:
     ext = name.rsplit('.', 1)[-1].lower()
@@ -158,7 +164,8 @@ class SiteBuilder:
 
     # ----- assets -----------------------------------------------------------------------------------
 
-    def _assets(self, objects: dict[str, Obj]) -> dict:
+    def _assets(self, objects: dict[str, Obj], prefix: str = 'assets/', extra_js: tuple = ()) -> dict:
+        """Theme CSS, scripts and user files under prefix; returns their keys for the templates."""
         def add(key, data, ctype=None):
             objects[key] = Obj(key, ctype or _ctype(key), IMMUTABLE, data=data)
             return key
@@ -168,7 +175,7 @@ class SiteBuilder:
         files = [f.file for f in self.site.fonts] + ([self.site.loading.logo] if self.site.loading.logo else [])
         for rel in files:
             data = open(self.site.asset(rel), 'rb').read()
-            user[rel] = add(f'assets/u/{_short_hash(data)}-{os.path.basename(rel)}', data)
+            user[rel] = add(f'{prefix}u/{_short_hash(data)}-{os.path.basename(rel)}', data)
         css = [open(os.path.join(HERE, 'static', 'site.css'), encoding='utf-8').read(),
                open(self.site.theme_file(), encoding='utf-8').read()]
         for font in self.site.fonts:
@@ -178,19 +185,23 @@ class SiteBuilder:
         if self.site.custom_css:
             css.append(open(os.path.join(self.site.config_dir, self.site.custom_css), encoding='utf-8').read())
         css_bytes = '\n'.join(css).encode()
-        urls['css'] = add(f'assets/site-{_short_hash(css_bytes)}.css', css_bytes)
-        for name in ('intro', 'gallery'):
+        urls['css'] = add(f'{prefix}site-{_short_hash(css_bytes)}.css', css_bytes)
+        for name in ('intro', 'gallery') + tuple(extra_js):
             data = open(os.path.join(HERE, 'static', f'{name}.js'), 'rb').read()
-            urls[name] = add(f'assets/{name}-{_short_hash(data)}.js', data)
+            urls[name.replace('-', '_')] = add(f'{prefix}{name}-{_short_hash(data)}.js', data)
         urls['logo'] = user.get(self.site.loading.logo, '')
         return urls
 
     # ----- photos ----------------------------------------------------------------------------------
 
+    @staticmethod
+    def publish_folder(key: str, manifest: dict) -> str:
+        """r/<content key>-<settings hash>/: changes whenever the renditions' bytes could change."""
+        return f'r/{key}-{hashlib.sha256(manifest["pipeline"].encode()).hexdigest()[:8]}/'
+
     def _photo_objects(self, key: str, manifest: dict, objects: dict[str, Obj]) -> str:
         """Add a photo's renditions + tiles; returns its folder in the site."""
-        tag = hashlib.sha256(manifest['pipeline'].encode()).hexdigest()[:8]
-        folder = f'r/{key}-{tag}/'
+        folder = self.publish_folder(key, manifest)
         src = self.store.folder(key)
         for dirpath, _dirs, files in os.walk(src):
             for name in files:
@@ -226,17 +237,9 @@ class SiteBuilder:
             entries = [self._photo_entry(p, ids) for p in g.photos]
             photos = []
             for e in entries:
-                m = e['manifest']
-                folder = self._photo_objects(e['key'], m, objects)
-                tiles = m.get('tiles') or {}
-                photos.append({
-                    'id': e['id'], 'w': m['width'], 'h': m['height'], 'p': folder, 'hdr': m['hdr'],
-                    'ws': [w['width'] for w in m['widths']],
-                    'tl': {'s': tiles['size'], 'lv': [[lv['level'], lv['width'], lv['height'], lv['cols'], lv['rows']]
-                                                      for lv in tiles['levels']]} if tiles else None,
-                    't': e['title'], 'c': e['caption'],
-                    'x': _fmt_exif(m.get('exif') or {}) if self.site.show_exif else [],
-                })
+                entry = self.photo_json(e)
+                entry['p'] = self._photo_objects(e['key'], e['manifest'], objects)
+                photos.append(entry)
             cover = next((p for p, e in zip(photos, entries) if g.cover and e['name'] == g.cover.name), photos[0])
             cards.append({'gallery': g, 'photos': photos, 'cover': cover})
         for card in cards:
@@ -252,6 +255,19 @@ class SiteBuilder:
         objects[MARKER] = Obj(MARKER, 'application/json', 'no-store',
                               data=json.dumps({'app': 'i-mage', 'version': __version__}).encode())
         return objects
+
+    def photo_json(self, e: dict) -> dict:
+        """What the viewer needs to know about a photo (shared by public pages and encrypted shares)."""
+        m = e['manifest']
+        tiles = m.get('tiles') or {}
+        return {
+            'id': e['id'], 'w': m['width'], 'h': m['height'], 'hdr': m['hdr'],
+            'ws': [w['width'] for w in m['widths']],
+            'tl': {'s': tiles['size'], 'lv': [[lv['level'], lv['width'], lv['height'], lv['cols'], lv['rows']]
+                                              for lv in tiles['levels']]} if tiles else None,
+            't': e['title'], 'c': e['caption'],
+            'x': _fmt_exif(m.get('exif') or {}) if self.site.show_exif else [],
+        }
 
     @staticmethod
     def _data(photos: list[dict]) -> str:

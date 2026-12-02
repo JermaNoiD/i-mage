@@ -19,6 +19,9 @@
     color: '#fff'
     hold: 1.2                                # seconds the screen stays before fading out
     once: session                            # session (once per visit) | always
+  shares:                                    # encrypted client shares
+    downloads: true                          # default for "may clients download originals?"
+    expires_days: 30                         # default share lifetime; 0 = never expires
 """
 from __future__ import annotations
 
@@ -62,6 +65,12 @@ class Loading:
 
 
 @dataclass(frozen=True)
+class ShareDefaults:
+    downloads: bool = True
+    expires_days: int = 30
+
+
+@dataclass(frozen=True)
 class SiteConfig:
     title: str = 'Photos'
     description: str = ''
@@ -72,9 +81,11 @@ class SiteConfig:
     show_exif: bool = True
     fonts: tuple[Font, ...] = ()
     loading: Loading = field(default_factory=Loading)
+    shares: ShareDefaults = field(default_factory=ShareDefaults)
     config_dir: str = ''
 
-    FIELDS = ('title', 'description', 'base_url', 'theme', 'custom_css', 'footer', 'show_exif', 'fonts', 'loading')
+    FIELDS = ('title', 'description', 'base_url', 'theme', 'custom_css', 'footer', 'show_exif', 'fonts', 'loading',
+              'shares')
 
     def asset(self, rel: str) -> str:
         return os.path.join(self.config_dir, 'assets', rel)
@@ -178,12 +189,23 @@ class SiteConfig:
         loading = Loading(enabled=enabled, text=str(lraw.get('text') or '').strip(),
                           subtext=str(lraw.get('subtext') or '').strip(), logo=logo, font=font,
                           background=colors['background'], color=colors['color'], hold=hold, once=once)
+        sraw = raw.get('shares') or {}
+        if not isinstance(sraw, dict):
+            raise SiteConfigError(f'{path}: shares must be a set of key: value pairs')
+        _known(f'{path} shares', sraw, ('downloads', 'expires_days'))
+        share_downloads = sraw.get('downloads', True)
+        if not isinstance(share_downloads, bool):
+            raise SiteConfigError(f'{path}: shares.downloads must be true or false')
+        expires_days = sraw.get('expires_days', 30)
+        if isinstance(expires_days, bool) or not isinstance(expires_days, int) or not 0 <= expires_days <= 3650:
+            raise SiteConfigError(f'{path}: shares.expires_days must be a whole number of days (0 = never)')
         show_exif = raw.get('show_exif', True)
         if not isinstance(show_exif, bool):
             raise SiteConfigError(f'{path}: show_exif must be true or false')
         return cls(title=text('title', 'Photos') or 'Photos', description=text('description'), base_url=base_url,
                    theme=theme, custom_css=rel_file('custom_css', text('custom_css'), ''), footer=text('footer'),
-                   show_exif=show_exif, fonts=tuple(fonts), loading=loading, config_dir=config_dir)
+                   show_exif=show_exif, fonts=tuple(fonts), loading=loading,
+                   shares=ShareDefaults(share_downloads, expires_days), config_dir=config_dir)
 
 
 def _known(where: str, raw: dict, allowed) -> None:

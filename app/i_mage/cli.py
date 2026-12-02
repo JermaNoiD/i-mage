@@ -7,11 +7,13 @@
   serve [--dir DIR]    preview a built site at http://127.0.0.1:8080
   publish              render what's missing, then sync the public site to the S3 bucket
   setup-bucket         create the bucket and allow anonymous reads of the site (never listing)
+  share create|list|link|update|revoke   encrypted client shares (see shares.py)
 """
 from __future__ import annotations
 
 import argparse
 import functools
+import getpass
 import http.server
 import logging
 import os
@@ -25,6 +27,7 @@ from .gainmap import GainMapError, parse
 from .library import Library, LibraryError
 from .publish import FolderTarget, PublishError, S3Target
 from .renditions import RenditionStore, Settings
+from .shares import SHARES_MARKER, SHARES_PREFIX, ShareBuilder, ShareError, ShareStore, now_utc, parse_expiry
 from .site_builder import SiteBuilder
 from .site_config import SiteConfig
 
@@ -122,30 +125,43 @@ def cmd_render(cfg: Config, args) -> int:
     return 1 if failed else 0
 
 
-def _build(cfg: Config, args) -> dict | None:
-    site = SiteConfig.load(cfg.config_dir)
+def _build(cfg: Config, args, site: bool = True, shares: bool = True) -> tuple[dict, dict] | None:
+    """Render what's missing, then the public site's objects and the shares' objects."""
+    site_cfg = SiteConfig.load(cfg.config_dir)
     settings = _settings(cfg)
-    builder = SiteBuilder(site, Library(cfg.library_dir), RenditionStore(cfg.data_dir, settings))
-    galleries = builder.public_galleries()
-    photos = [p.path for g in galleries for p in g.photos]
-    print(f'Site "{site.title}": {len(galleries)} public galleries, {len(photos)} photos '
-          f'(private galleries are never published)')
-    if render_photos(cfg, photos, settings, args.workers or cfg.render_workers, quiet_up_to_date=True):
+    builder = SiteBuilder(site_cfg, Library(cfg.library_dir), RenditionStore(cfg.data_dir, settings))
+    share_builder = ShareBuilder(builder, ShareStore(cfg.data_dir), site_cfg.shares.downloads)
+    galleries = builder.public_galleries() if site else []
+    active = [s for s in share_builder.store.all() if s.active()] if shares else []
+    shared = list(share_builder.galleries(active).values())
+    photos = list(dict.fromkeys(p.path for g in galleries + shared for p in g.photos))
+    parts = []
+    if site:
+        parts.append(f'{len(galleries)} public galleries')
+    if shares:
+        parts.append(f'{len(active)} active shares')
+    print(f'Site "{site_cfg.title}": {", ".join(parts)}, {len(photos)} photos to publish')
+    if render_photos(cfg, photos, settings, getattr(args, 'workers', 0) or cfg.render_workers, quiet_up_to_date=True):
         print('Some photos failed to render: not publishing a site with holes in it.', file=sys.stderr)
         return None
     builder.store = RenditionStore(cfg.data_dir, settings)  # pick up keys cached while rendering
-    objects = builder.build()
-    total = sum(o.size for o in objects.values())
-    print(f'Built {len(objects)} files, {total / 1e6:.0f} MB')
-    return objects
+    site_objects = builder.build() if site else {}
+    share_objects = share_builder.build() if shares else {}
+    for name, objs in (('site', site_objects), ('shares', share_objects)):
+        if objs:
+            print(f'Built {name}: {len(objs)} files, {sum(o.size for o in objs.values()) / 1e6:.0f} MB')
+    return site_objects, share_objects
 
 
 def cmd_build(cfg: Config, args) -> int:
-    objects = _build(cfg, args)
-    if objects is None:
+    built = _build(cfg, args)
+    if built is None:
         return 1
+    site_objects, share_objects = built
     out = args.out or os.path.join(cfg.data_dir, 'site')
-    FolderTarget(out).sync(objects, prune=not args.no_prune, dry_run=args.dry_run, adopt=args.adopt)
+    kw = dict(prune=not args.no_prune, dry_run=args.dry_run, adopt=args.adopt)
+    FolderTarget(out).sync(site_objects, **kw)
+    FolderTarget(os.path.join(out, 'shares')).sync(share_objects, marker=SHARES_MARKER, protected=(), **kw)
     if not args.dry_run:
         print(f'Site written to {out}. Preview: python -m i_mage serve --dir {out}')
     return 0
@@ -155,19 +171,31 @@ def _s3(cfg: Config) -> S3Target:
     return S3Target(cfg.s3_endpoint, cfg.s3_region, cfg.s3_bucket, cfg.s3_key, cfg.s3_secret, cfg.s3_prefix)
 
 
-def cmd_publish(cfg: Config, args) -> int:
+def _publish(cfg: Config, args, site: bool = True) -> int:
     if not cfg.s3_enabled:
         print(f'error: publishing needs {", ".join(cfg.s3_missing())}', file=sys.stderr)
         return 2
-    objects = _build(cfg, args)
-    if objects is None:
+    built = _build(cfg, args, site=site)
+    if built is None:
         return 1
+    site_objects, share_objects = built
     t0 = time.time()
-    plan = _s3(cfg).sync(objects, prune=not args.no_prune, dry_run=args.dry_run, adopt=args.adopt,
-                         workers=cfg.publish_workers)
-    if not args.dry_run:
-        print(f'Published in {time.time() - t0:.1f}s: {len(plan.uploads)} uploaded, {len(plan.deletes)} deleted')
+    target = _s3(cfg)
+    kw = dict(prune=not getattr(args, 'no_prune', False), dry_run=getattr(args, 'dry_run', False),
+              adopt=getattr(args, 'adopt', False), workers=cfg.publish_workers)
+    uploaded = deleted = 0
+    if site:
+        plan = target.sync(site_objects, **kw)
+        uploaded, deleted = len(plan.uploads), len(plan.deletes)
+    plan = target.child(SHARES_PREFIX).sync(share_objects, marker=SHARES_MARKER, protected=(), **kw)
+    uploaded, deleted = uploaded + len(plan.uploads), deleted + len(plan.deletes)
+    if not kw['dry_run']:
+        print(f'Published in {time.time() - t0:.1f}s: {uploaded} uploaded, {deleted} deleted')
     return 0
+
+
+def cmd_publish(cfg: Config, args) -> int:
+    return _publish(cfg, args)
 
 
 def cmd_setup_bucket(cfg: Config, args) -> int:
@@ -176,6 +204,94 @@ def cmd_setup_bucket(cfg: Config, args) -> int:
         return 2
     _s3(cfg).setup()
     return 0
+
+
+def _password(confirm: bool = True) -> str:
+    """From SHARE_PASSWORD (scripts) or a prompt. Never a command-line argument (shell history)."""
+    pw = os.getenv('SHARE_PASSWORD')
+    if pw is None:
+        if not sys.stdin.isatty():
+            raise ShareError('--password needs a terminal (docker run -it) or SHARE_PASSWORD in the environment')
+        pw = getpass.getpass('Share password: ')
+        if confirm and getpass.getpass('Again: ') != pw:
+            raise ShareError('the passwords did not match')
+    if len(pw) < 8:
+        raise ShareError('use a password of at least 8 characters')
+    return pw
+
+
+def _share_line(share, now=None) -> str:
+    exp = share.expires[:10] if share.expires else 'never'
+    flags = ', '.join(x for x in ('password' if share.password else '', f'downloads {share.downloads}') if x)
+    label = share.title or share.gallery
+    return f'{share.id}  {share.status(now):8} expires {exp:10}  {label}  ({flags}){"  - " + share.note if share.note else ""}'
+
+
+def _after_change(cfg: Config, args) -> int:
+    if getattr(args, 'no_publish', False):
+        print('Not published yet: run `publish` to upload the change.')
+        return 0
+    if not cfg.s3_enabled:
+        print('S3 is not configured, so nothing was uploaded. `build` writes shares to the local site folder.')
+        return 0
+    return _publish(cfg, args, site=False)
+
+
+def cmd_share(cfg: Config, args) -> int:
+    site_cfg = SiteConfig.load(cfg.config_dir)
+    store = ShareStore(cfg.data_dir)
+    if args.share_cmd == 'list':
+        shares = [s for s in store.all() if args.all or s.active()]
+        for share in shares:
+            print(_share_line(share))
+        hidden = len(store.all()) - len(shares)
+        print(f'{len(shares)} share(s)' + (f' ({hidden} expired or revoked: --all to show)' if hidden else ''))
+        return 0
+    if args.share_cmd == 'create':
+        gallery = Library(cfg.library_dir).gallery(args.gallery)
+        expires = parse_expiry(args.expires, site_cfg.shares.expires_days)
+        password = _password() if args.password else None
+        share = store.create(gallery.rel, expires, args.downloads, password, args.title or '', args.note or '')
+        print(f'Created share {share.id} for "{share.title or gallery.title}" ({len(gallery.photos)} photos), '
+              f'expires {share.expires[:10] if share.expires else "never"}')
+        status = _after_change(cfg, args)
+        print(f'Link: {share.url(site_cfg.base_url)}')
+        if not site_cfg.base_url:
+            print('(set base_url in site.yaml to get full links)')
+        return status
+    share = store.get(args.id)
+    if args.share_cmd == 'link':
+        print(share.url(site_cfg.base_url))
+        return 0
+    if args.share_cmd == 'revoke':
+        if share.revoked:
+            print(f'Share {share.id} was already revoked')
+        else:
+            share.revoked = now_utc().isoformat()
+            store.save(share)
+            print(f'Revoked share {share.id}: its files are deleted from the bucket on publish')
+        return _after_change(cfg, args)
+    if args.share_cmd == 'update':
+        if args.gallery:
+            share.gallery = Library(cfg.library_dir).gallery(args.gallery).rel
+        if args.title is not None:
+            share.title = args.title.strip()
+        if args.note is not None:
+            share.note = args.note.strip()
+        if args.downloads:
+            share.downloads = args.downloads
+        if args.expires:
+            share.set_expiry(parse_expiry(args.expires, site_cfg.shares.expires_days))
+        if args.password and args.no_password:
+            raise ShareError('choose --password or --no-password, not both')
+        if args.password:
+            share.set_secret(_password())
+        elif args.no_password:
+            share.set_secret(None)
+        store.save(share)
+        print(_share_line(share))
+        return _after_change(cfg, args)
+    raise ShareError(f'unknown share command {args.share_cmd}')
 
 
 class _SiteHandler(http.server.SimpleHTTPRequestHandler):
@@ -228,9 +344,36 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument('--port', type=int, default=8080)
     p.add_argument('--bind', default=os.getenv('SERVE_BIND', '127.0.0.1'))
     sub.add_parser('setup-bucket', help='create the bucket and allow public reads of the site')
+    sh = sub.add_parser('share', help='encrypted client shares').add_subparsers(dest='share_cmd', required=True)
+    p = sh.add_parser('create', help='share a gallery (prints the link)')
+    p.add_argument('gallery', help='gallery path or slug')
+    p.add_argument('--expires', help='30d, 6w, 2027-01-31 or never (default: site.yaml shares.expires_days)')
+    p.add_argument('--downloads', choices=('default', 'yes', 'no'), default='default',
+                   help='may the client download originals (default: gallery.yaml, then site.yaml)')
+    p.add_argument('--password', action='store_true', help='also require a password (prompted)')
+    p.add_argument('--title', help='title shown to the client (default: the gallery title)')
+    p.add_argument('--note', help='private label for your list')
+    p.add_argument('--no-publish', action='store_true')
+    p = sh.add_parser('list', help='shares and their status')
+    p.add_argument('--all', action='store_true', help='include expired and revoked')
+    p = sh.add_parser('link', help="print a share's link again")
+    p.add_argument('id')
+    p = sh.add_parser('update', help='change expiry, downloads, password, title or gallery')
+    p.add_argument('id')
+    p.add_argument('--expires')
+    p.add_argument('--downloads', choices=('default', 'yes', 'no'))
+    p.add_argument('--password', action='store_true', help='set or change the password (prompted)')
+    p.add_argument('--no-password', action='store_true', help='remove the password (the link alone opens it)')
+    p.add_argument('--title')
+    p.add_argument('--note')
+    p.add_argument('--gallery', help='point the share at another gallery (e.g. after renaming the folder)')
+    p.add_argument('--no-publish', action='store_true')
+    p = sh.add_parser('revoke', help='stop a share now (its files are deleted on publish)')
+    p.add_argument('id')
+    p.add_argument('--no-publish', action='store_true')
     args = parser.parse_args(argv)
     commands = {'scan': cmd_scan, 'inspect': cmd_inspect, 'render': cmd_render, 'build': cmd_build,
-                'publish': cmd_publish, 'serve': cmd_serve, 'setup-bucket': cmd_setup_bucket}
+                'publish': cmd_publish, 'serve': cmd_serve, 'setup-bucket': cmd_setup_bucket, 'share': cmd_share}
     try:
         cfg = Config.from_env()
         log.debug('config: %s', cfg.describe())

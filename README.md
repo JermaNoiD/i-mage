@@ -17,10 +17,11 @@ Built so far:
 - **Public site**: a static site built from the public galleries only. It has a justified photo grid, a
   full-screen viewer with deep zoom down to 100%, CSS themes and a fade-in loading screen. It is published
   to a RustFS/S3 bucket and served by Traefik, so no app server is exposed.
+- **Encrypted client shares**: a private link per client gallery. It is end-to-end encrypted, with
+  optional password, expiry and original downloads. See [Client shares](#client-shares).
 - **Command line** and **Docker image**.
 
-Still to come: encrypted client shares, the web admin (upload and ingest), raw culling, and the round trip
-with your editing apps.
+Still to come: the web admin (upload and ingest), raw culling, and the round trip with your editing apps.
 
 ## Library layout
 
@@ -69,7 +70,9 @@ $I publish
 `build` and `publish` render whatever is missing first. They upload only what changed, and delete what the
 site no longer holds: a gallery switched to private disappears on the next publish. They refuse to prune
 a folder or bucket prefix that doesn't carry I-Mage's `.i-mage-site` marker, so a wrong `S3_BUCKET`
-can't wipe another bucket. `shares/` is never touched; it is reserved for encrypted shares.
+can't wipe another bucket. The site never touches `shares/`; that folder belongs to the client shares.
+
+Run `publish` on a schedule (for example daily from cron) so expired shares are removed on time.
 
 A full sample setup is in [`deploy/`](deploy/):
 
@@ -78,6 +81,39 @@ A full sample setup is in [`deploy/`](deploy/):
 
 The route only passes GET and HEAD. It maps `/gallery/` to `index.html` and shows the site's 404 page for
 missing files. It also adds a strict Content Security Policy and strips the S3 headers.
+
+## Client shares
+
+```sh
+$I share create clients/smith-wedding                     # prints the link
+docker run --rm -it … i-mage:dev share create clients/smith-wedding --password --expires 2027-01-31 --downloads no
+$I share list                                             # --all includes expired and revoked
+$I share link <id>                                        # the link again
+$I share update <id> --expires 14d                        # also --downloads, --password, --no-password, --title, --gallery
+$I share revoke <id>                                      # deleted from the bucket right away
+```
+
+A share link looks like `https://photos.example.com/shares/<id>/#k=<key>`. Everything is encrypted
+before upload (AES-256-GCM): the photos, the zoom tiles, the originals, and even the title, captions,
+EXIF and file names. The key is the part after `#`. Browsers never send that part to a server, so the
+bucket, Traefik and their logs never see it. The browser decrypts everything locally, and the photos still
+show in HDR.
+
+- **Password** (optional, prompted or `SHARE_PASSWORD`): the link alone no longer opens the gallery.
+  The link and the password are both needed, so a leaked link can't be brute-forced on its own.
+- **Expiry** (`30d`, `6w`, `2027-01-31`, `never`; default from `site.yaml`): when a share expires or is
+  revoked, its files are deleted from the bucket. Only a small generic page stays, telling the client the
+  gallery has ended.
+- **Downloads**: whether clients may download originals. The share's setting wins, then the gallery's
+  `downloads:`, then `site.yaml`. When downloads are off, the originals are not uploaded at all.
+  Public galleries never include originals.
+- Share changes are published straight away when S3 is configured. Share keys live in
+  `/data/shares/` (mode 600): back that folder up and keep it private.
+- Shares are live. Adding photos to the folder and running `publish` updates the share; the link stays
+  the same.
+
+Anyone who has the link can pass it on, just like any delivery link. Use a password or a short expiry
+for sensitive work. Anything a client has already downloaded stays with them.
 
 ## The site
 
@@ -110,6 +146,9 @@ loading:                               # the fade-in screen; false turns it off
   color: '#fff'
   hold: 1.2                            # seconds before it fades to the gallery
   once: session                        # session (once per visit) | always
+shares:
+  downloads: true                      # default: clients may download originals
+  expires_days: 30                     # default share lifetime (0 = never)
 ```
 
 A theme is a set of CSS variables: colours, fonts, page margin, photo gap and row height. Copy
