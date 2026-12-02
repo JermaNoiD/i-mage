@@ -1,0 +1,22 @@
+{% extends 'base.html' %}
+{% block body_class %}home{% endblock %}
+{% block main %}
+{% if site.description %}<p class="lede">{{ site.description }}</p>{% endif %}
+{% if cards %}
+<div class="galleries">
+{% for card in cards %}
+{% set g = card.gallery %}
+{% set c = card.cover %}
+  <a class="gallery-card" href="{{ g.slug }}/">
+    <span class="gallery-cover"><img src="{{ c.p }}w{{ c.ws[0] }}.jpg" srcset="{{ srcset(c, '') }}"
+         sizes="(max-width: 640px) 100vw, (max-width: 1100px) 50vw, 33vw" width="{{ c.w }}" height="{{ c.h }}"
+         alt="" {% if loop.index > 6 %}loading="lazy" {% endif %}decoding="async"></span>
+    <span class="gallery-name">{{ g.title }}</span>
+    <span class="gallery-meta">{{ card.photos|length }} photo{{ '' if card.photos|length == 1 else 's' }}</span>
+  </a>
+{% endfor %}
+</div>
+{% else %}
+<p class="empty">Nothing here yet.</p>
+{% endif %}
+{% endblock %}

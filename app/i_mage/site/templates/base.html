@@ -1,0 +1,45 @@
+<!doctype html>
+{% set intro = site.loading.enabled and (site.loading.text or site.loading.logo or site.loading.subtext) %}
+<html lang="en"{% if intro %} class="has-intro" data-intro-once="{{ site.loading.once }}"{% endif %}>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{% block title %}{{ site.title }}{% endblock %}</title>
+{% set desc %}{% block description %}{{ site.description }}{% endblock %}{% endset %}
+{% if desc %}<meta name="description" content="{{ desc }}">{% endif %}
+<meta name="color-scheme" content="{{ 'light' if site.theme == 'light' else 'dark' }}">
+<meta name="generator" content="I-Mage">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="{{ site.title }}">
+<meta property="og:title" content="{{ self.title() }}">
+{% if desc %}<meta property="og:description" content="{{ desc }}">{% endif %}
+{% if page_url %}<meta property="og:url" content="{{ page_url }}">{% endif %}
+{% if og_image %}<meta property="og:image" content="{{ og_image }}">
+<meta name="twitter:card" content="summary_large_image">{% endif %}
+<link rel="stylesheet" href="{{ root }}{{ assets.css }}">
+<script src="{{ root }}{{ assets.intro }}"></script>
+<script defer src="{{ root }}{{ assets.gallery }}"></script>
+</head>
+<body class="{% block body_class %}{% endblock %}">
+{% if intro %}
+{% set l = site.loading %}
+<div class="intro" id="intro" data-hold="{{ l.hold }}" aria-hidden="true"
+     style="--intro-bg:{{ l.background }};--intro-fg:{{ l.color }};{% if l.font %}--intro-font:{{ l.font }};{% endif %}">
+  <div class="intro-inner">
+    {% if l.logo %}<img class="intro-logo" src="{{ root }}{{ assets.logo }}" alt="">{% endif %}
+    {% if l.text %}<div class="intro-text">{{ l.text }}</div>{% endif %}
+    {% if l.subtext %}<div class="intro-sub">{{ l.subtext }}</div>{% endif %}
+  </div>
+</div>
+{% endif %}
+<header class="site-header">
+  <a class="site-title" href="{{ root or './' }}">{{ site.title }}</a>
+  {% block crumbs %}{% endblock %}
+</header>
+<main class="page">
+{% block main %}{% endblock %}
+</main>
+{% if site.footer %}<footer class="site-footer">{{ site.footer }}</footer>{% endif %}
+{% block after %}{% endblock %}
+</body>
+</html>

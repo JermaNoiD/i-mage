@@ -1,0 +1,17 @@
+/* Built-in theme: dark. Copy this file to <config>/themes/<name>/theme.css to make your own. */
+:root {
+  --bg: #0b0b0c;
+  --fg: #ececea;
+  --muted: #8d8d92;
+  --accent: #d2b47c;
+  --card: #18181a;
+  --border: #26262a;
+  --viewer-bg: #000;
+  --font-body: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-heading: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --edge: clamp(1rem, 3vw, 2.5rem);  /* page side margin */
+  --gap: 6px;                        /* space between photos */
+  --row-h: 300px;                    /* target photo row height (desktop) */
+  --row-h-phone: 170px;
+  --radius: 2px;
+}

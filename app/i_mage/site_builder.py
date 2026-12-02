@@ -1,0 +1,275 @@
+"""The public site: static HTML + content-addressed renditions, generated from the PUBLIC galleries only.
+
+Object layout (relative to the site root, the same on disk and in the bucket):
+
+  index.html                      home: one card per public gallery
+  <gallery-slug>/index.html       a gallery (grid + viewer); nested slugs nest folders
+  assets/site-<hash>.css          theme + fonts + custom CSS, one file
+  assets/<name>-<hash>.js
+  assets/u/<hash>-<file>          logo / font files from <config>/assets
+  r/<photo key>-<pipeline>/…      renditions and zoom tiles (never change once written)
+  .i-mage-site                    marker: this prefix is managed by I-Mage (pruning refuses without it)
+
+Every link is relative, so the site works at a domain root, under a path prefix, or from a folder.
+Output is deterministic: the same library and settings produce identical bytes (no timestamps), so a
+publish only uploads what changed.
+"""
+from __future__ import annotations
+
+import hashlib
+import html
+import json
+import mimetypes
+import os
+import re
+from dataclasses import dataclass
+
+from jinja2 import Environment, FileSystemLoader, select_autoescape
+
+from . import __version__
+from .gainmap import JpegPart, _app_segments
+from .library import Gallery, Library, Photo, slugify
+from .renditions import RenditionStore
+from .site_config import SiteConfig
+
+HERE = os.path.join(os.path.dirname(__file__), 'site')
+MARKER = '.i-mage-site'
+IMMUTABLE = 'public, max-age=31536000, immutable'
+REVALIDATE = 'public, max-age=0, must-revalidate'
+PROTECTED_PREFIXES = ('shares/',)  # owned by encrypted shares (step 3), never pruned by the site
+
+
+@dataclass
+class Obj:
+    """One file of the site: from a path on disk or from bytes."""
+    key: str
+    ctype: str
+    cache: str
+    path: str | None = None
+    data: bytes | None = None
+    _size: int | None = None
+    _md5: str | None = None
+
+    @property
+    def immutable(self) -> bool:
+        return self.cache == IMMUTABLE
+
+    @property
+    def size(self) -> int:
+        if self._size is None:
+            self._size = len(self.data) if self.data is not None else os.path.getsize(self.path or '')
+        return self._size
+
+    @property
+    def md5(self) -> str:
+        if self._md5 is None:
+            h = hashlib.md5()
+            if self.data is not None:
+                h.update(self.data)
+            else:
+                with open(self.path or '', 'rb') as f:
+                    for chunk in iter(lambda: f.read(1 << 20), b''):
+                        h.update(chunk)
+            self._md5 = h.hexdigest()
+        return self._md5
+
+    def read(self) -> bytes:
+        if self.data is not None:
+            return self.data
+        with open(self.path or '', 'rb') as f:
+            return f.read()
+
+
+def _ctype(name: str) -> str:
+    ext = name.rsplit('.', 1)[-1].lower()
+    return {'html': 'text/html; charset=utf-8', 'css': 'text/css; charset=utf-8', 'js': 'text/javascript; charset=utf-8',
+            'json': 'application/json', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'svg': 'image/svg+xml',
+            'woff2': 'font/woff2', 'woff': 'font/woff', 'ttf': 'font/ttf', 'otf': 'font/otf', 'png': 'image/png',
+            'webp': 'image/webp', 'gif': 'image/gif', 'avif': 'image/avif'}.get(ext) \
+        or mimetypes.guess_type(name)[0] or 'application/octet-stream'
+
+
+def _short_hash(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:10]
+
+
+def photo_text(path: str) -> tuple[str, str]:
+    """Title and caption written by Lightroom/Phocus/Capture One into the JPEG's XMP (dc:title, dc:description)."""
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(512 * 1024)
+        xmp = JpegPart(head, _app_segments(head)[0]).xmp
+    except OSError:
+        return '', ''
+
+    def alt(tag):
+        m = re.search(rf'<dc:{tag}>\s*<rdf:Alt>\s*<rdf:li[^>]*>(.*?)</rdf:li>', xmp, re.S)
+        return html.unescape(m.group(1)).strip() if m else ''
+    return alt('title'), alt('description')
+
+
+def _fmt_exif(x: dict) -> list[tuple[str, str]]:
+    out = []
+    make, model = str(x.get('make') or ''), str(x.get('model') or '')
+    camera = model if model.lower().startswith(make.lower().split(' ')[0]) or not make else f'{make} {model}'
+    if camera.strip():
+        out.append(('Camera', camera.strip()))
+    if x.get('lens'):
+        out.append(('Lens', str(x['lens'])))
+    exposure = []
+    if x.get('focal_length'):
+        exposure.append(f'{float(x["focal_length"]):g} mm')
+    if x.get('aperture'):
+        exposure.append(f'f/{float(x["aperture"]):g}')
+    if x.get('shutter'):
+        t = float(x['shutter'])
+        exposure.append(f'1/{round(1 / t)} s' if 0 < t < 1 else f'{t:g} s')
+    if x.get('iso'):
+        try:
+            exposure.append(f'ISO {int(float(x["iso"]))}')
+        except (TypeError, ValueError):
+            pass
+    if exposure:
+        out.append(('Exposure', ' · '.join(exposure)))
+    taken = str(x.get('taken') or '')
+    m = re.match(r'(\d{4}):(\d{2}):(\d{2})', taken)
+    if m:
+        months = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if 1 <= mo <= 12:
+            out.append(('Taken', f'{d} {months[mo - 1]} {y}'))
+    return out
+
+
+class SiteBuilder:
+    def __init__(self, site: SiteConfig, library: Library, store: RenditionStore):
+        self.site = site
+        self.library = library
+        self.store = store
+        self.env = Environment(loader=FileSystemLoader(os.path.join(HERE, 'templates')),
+                               autoescape=select_autoescape(['html']), trim_blocks=True, lstrip_blocks=True,
+                               keep_trailing_newline=True)
+
+    def public_galleries(self) -> list[Gallery]:
+        return [g for g in self.library.galleries() if g.public and g.photos]
+
+    def public_photos(self) -> list[Photo]:
+        return [p for g in self.public_galleries() for p in g.photos]
+
+    # ----- assets -----------------------------------------------------------------------------------
+
+    def _assets(self, objects: dict[str, Obj]) -> dict:
+        def add(key, data, ctype=None):
+            objects[key] = Obj(key, ctype or _ctype(key), IMMUTABLE, data=data)
+            return key
+
+        urls = {}
+        user = {}
+        files = [f.file for f in self.site.fonts] + ([self.site.loading.logo] if self.site.loading.logo else [])
+        for rel in files:
+            data = open(self.site.asset(rel), 'rb').read()
+            user[rel] = add(f'assets/u/{_short_hash(data)}-{os.path.basename(rel)}', data)
+        css = [open(os.path.join(HERE, 'static', 'site.css'), encoding='utf-8').read(),
+               open(self.site.theme_file(), encoding='utf-8').read()]
+        for font in self.site.fonts:
+            fmt = {'woff2': 'woff2', 'woff': 'woff', 'ttf': 'truetype', 'otf': 'opentype'}[font.file.rsplit('.', 1)[1].lower()]
+            css.append(f'@font-face{{font-family:"{font.family}";src:url("u/{os.path.basename(user[font.file])}") '
+                       f'format("{fmt}");font-weight:{font.weight};font-style:{font.style};font-display:swap}}')
+        if self.site.custom_css:
+            css.append(open(os.path.join(self.site.config_dir, self.site.custom_css), encoding='utf-8').read())
+        css_bytes = '\n'.join(css).encode()
+        urls['css'] = add(f'assets/site-{_short_hash(css_bytes)}.css', css_bytes)
+        for name in ('intro', 'gallery'):
+            data = open(os.path.join(HERE, 'static', f'{name}.js'), 'rb').read()
+            urls[name] = add(f'assets/{name}-{_short_hash(data)}.js', data)
+        urls['logo'] = user.get(self.site.loading.logo, '')
+        return urls
+
+    # ----- photos ----------------------------------------------------------------------------------
+
+    def _photo_objects(self, key: str, manifest: dict, objects: dict[str, Obj]) -> str:
+        """Add a photo's renditions + tiles; returns its folder in the site."""
+        tag = hashlib.sha256(manifest['pipeline'].encode()).hexdigest()[:8]
+        folder = f'r/{key}-{tag}/'
+        src = self.store.folder(key)
+        for dirpath, _dirs, files in os.walk(src):
+            for name in files:
+                if not name.endswith('.jpg'):
+                    continue  # manifest.json stays private: it holds the source file name
+                full = os.path.join(dirpath, name)
+                rel = os.path.relpath(full, src).replace(os.sep, '/')
+                objects[folder + rel] = Obj(folder + rel, 'image/jpeg', IMMUTABLE, path=full)
+        return folder
+
+    def _photo_entry(self, photo: Photo, ids: set) -> dict:
+        key = self.store.key_for(photo.path)
+        m = self.store.manifest(key)
+        if not m or not self.store.is_current(key):
+            raise RuntimeError(f'{photo.path}: renditions missing or outdated (run render first)')
+        base = slugify(os.path.splitext(photo.name)[0])
+        pid, n = base, 2
+        while pid in ids:
+            pid, n = f'{base}-{n}', n + 1
+        ids.add(pid)
+        title, caption = photo_text(photo.path)
+        return {'key': key, 'manifest': m, 'id': pid, 'title': title, 'caption': caption, 'name': photo.name}
+
+    # ----- pages -----------------------------------------------------------------------------------
+
+    def build(self) -> dict[str, Obj]:
+        objects: dict[str, Obj] = {}
+        assets = self._assets(objects)
+        galleries = self.public_galleries()
+        cards = []
+        for g in galleries:
+            ids: set = set()
+            entries = [self._photo_entry(p, ids) for p in g.photos]
+            photos = []
+            for e in entries:
+                m = e['manifest']
+                folder = self._photo_objects(e['key'], m, objects)
+                tiles = m.get('tiles') or {}
+                photos.append({
+                    'id': e['id'], 'w': m['width'], 'h': m['height'], 'p': folder, 'hdr': m['hdr'],
+                    'ws': [w['width'] for w in m['widths']],
+                    'tl': {'s': tiles['size'], 'lv': [[lv['level'], lv['width'], lv['height'], lv['cols'], lv['rows']]
+                                                      for lv in tiles['levels']]} if tiles else None,
+                    't': e['title'], 'c': e['caption'],
+                    'x': _fmt_exif(m.get('exif') or {}) if self.site.show_exif else [],
+                })
+            cover = next((p for p, e in zip(photos, entries) if g.cover and e['name'] == g.cover.name), photos[0])
+            cards.append({'gallery': g, 'photos': photos, 'cover': cover})
+        for card in cards:
+            g = card['gallery']
+            depth = len(g.slug.split('/'))
+            objects[f'{g.slug}/index.html'] = self._page('gallery.html', f'{g.slug}/index.html', '../' * depth, assets,
+                                                         gallery=g, photos=card['photos'], cover=card['cover'],
+                                                         data=self._data(card['photos']))
+        objects['index.html'] = self._page('home.html', 'index.html', '', assets, cards=cards,
+                                           cover=cards[0]['cover'] if cards else None)
+        # Served by the proxy for any missing path, at any depth, so its links are root-absolute.
+        objects['404.html'] = self._page('404.html', '404.html', '/', assets)
+        objects[MARKER] = Obj(MARKER, 'application/json', 'no-store',
+                              data=json.dumps({'app': 'i-mage', 'version': __version__}).encode())
+        return objects
+
+    @staticmethod
+    def _data(photos: list[dict]) -> str:
+        text = json.dumps({'photos': photos}, separators=(',', ':'), ensure_ascii=False)
+        return text.replace('<', '\\u003c')  # nothing can end or confuse the <script> block (</script>, <!--)
+
+    def _page(self, template: str, key: str, root: str, assets: dict, **ctx) -> Obj:
+        site = self.site
+        og_image = ''
+        cover = ctx.get('cover')
+        if cover and site.base_url:
+            width = max([w for w in cover['ws'] if w <= 1600] or cover['ws'][:1])
+            og_image = f'{site.base_url}/{cover["p"]}w{width}.jpg'
+        page_url = f'{site.base_url}/{key[:-len("index.html")]}' if site.base_url else ''
+        text = self.env.get_template(template).render(site=site, root=root, assets=assets, og_image=og_image,
+                                                      page_url=page_url, srcset=_srcset, **ctx)
+        return Obj(key, 'text/html; charset=utf-8', REVALIDATE, data=text.encode())
+
+
+def _srcset(photo: dict, root: str) -> str:
+    return ', '.join(f'{root}{photo["p"]}w{w}.jpg {w}w' for w in photo['ws'])

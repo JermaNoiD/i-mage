@@ -1,0 +1,45 @@
+# Traefik route for the public site: photos.<domain> -> the RustFS bucket.
+#
+# Merge these labels into your EXISTING rustfs service (beside its s3.* and s3-console.* routers).
+# Replace: photos.example.com, the bucket name (/photos) and, if you set S3_PREFIX, append it
+# (e.g. /photos/site). In compose files every literal $ is written $$.
+#
+# What it does:
+#   - Only GET and HEAD reach the bucket: PUT/POST/DELETE match no router (404). Uploads keep going
+#     through the authenticated s3.* hostname.
+#   - /portfolio -> /portfolio/ (redirect), /portfolio/ -> /photos/portfolio/index.html (rewrite).
+#   - "/" becomes /index.html before the bucket prefix is added, so ?list-type=2 and friends can never
+#     reach a bucket listing (the bucket policy from `setup-bucket` doesn't allow anonymous listing either).
+#   - photos-headers runs first so error pages get the same security headers and no S3 headers.
+#   - passhostheader=false: RustFS sees its own host name, never photos.* as a virtual-host bucket.
+#   - Missing files (and S3's 403 for objects that don't exist) show the site's 404.html.
+#   - photos-request drops X-Real-Ip: RustFS (1.0.7) answers 400 to any request carrying X-Real-Ip without
+#     X-Forwarded-For, which is exactly what Traefik's error-page subrequest sends. Without it the 404
+#     page comes back empty.
+services:
+  rustfs:
+    labels:
+      - traefik.http.routers.photos.rule=Host(`photos.example.com`) && (Method(`GET`) || Method(`HEAD`))
+      - traefik.http.routers.photos.entrypoints=websecure
+      - traefik.http.routers.photos.tls.certresolver=prod
+      - traefik.http.routers.photos.service=rustfs-photos
+      - traefik.http.routers.photos.middlewares=crowdsec@file,photos-headers,photos-request,photos-errors,photos-dir,photos-index,photos-bucket
+      - traefik.http.services.rustfs-photos.loadbalancer.server.port=9000
+      - traefik.http.services.rustfs-photos.loadbalancer.passhostheader=false
+      - traefik.http.middlewares.photos-request.headers.customrequestheaders.X-Real-Ip=
+      - traefik.http.middlewares.photos-dir.redirectregex.regex=^(https?://[^/]+(?:/[^/?#.]+)+)$$
+      - traefik.http.middlewares.photos-dir.redirectregex.replacement=$${1}/
+      - traefik.http.middlewares.photos-index.replacepathregex.regex=^(.*)/$$
+      - traefik.http.middlewares.photos-index.replacepathregex.replacement=$${1}/index.html
+      - traefik.http.middlewares.photos-bucket.addprefix.prefix=/photos
+      - traefik.http.middlewares.photos-errors.errors.status=403-404
+      - traefik.http.middlewares.photos-errors.errors.service=rustfs-photos
+      - traefik.http.middlewares.photos-errors.errors.query=/photos/404.html
+      - "traefik.http.middlewares.photos-headers.headers.contentsecuritypolicy=default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+      - traefik.http.middlewares.photos-headers.headers.contenttypenosniff=true
+      - traefik.http.middlewares.photos-headers.headers.referrerpolicy=strict-origin-when-cross-origin
+      - traefik.http.middlewares.photos-headers.headers.permissionspolicy=camera=(), microphone=(), geolocation=()
+      - traefik.http.middlewares.photos-headers.headers.customresponseheaders.x-amz-request-id=
+      - traefik.http.middlewares.photos-headers.headers.customresponseheaders.x-amz-id-2=
+      - traefik.http.middlewares.photos-headers.headers.customresponseheaders.x-request-id=
+      - traefik.http.middlewares.photos-headers.headers.customresponseheaders.Server=

@@ -1,0 +1,22 @@
+# Sample photos (large, private): never commit
+*.3FR
+*.3fr
+*.FFF
+*.CR3
+*.cr3
+*.CR2
+/Scotland_0213.jpg
+/samples/
+.DS_Store
+
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+/*.jpg
+/*.jpeg
+/*.JPG
+
+# Credentials (deploy/.env holds S3_KEY / S3_SECRET)
+.env
+*.env

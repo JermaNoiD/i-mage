@@ -1,0 +1,40 @@
+{% extends 'base.html' %}
+{% block title %}{{ gallery.title }} · {{ site.title }}{% endblock %}
+{% block description %}{{ gallery.settings.description or site.description }}{% endblock %}
+{% block body_class %}gallery-page{% endblock %}
+{% block crumbs %}<span class="crumb-sep" aria-hidden="true">/</span><span class="crumb">{{ gallery.title }}</span>{% endblock %}
+{% block main %}
+<h1 class="gallery-title">{{ gallery.title }}</h1>
+{% if gallery.settings.description %}<p class="lede">{{ gallery.settings.description }}</p>{% endif %}
+<div class="grid">
+{% for p in photos %}
+{% set ar = (p.w / p.h)|round(4) %}
+  <a class="tile" id="t-{{ p.id }}" href="{{ root }}{{ p.p }}w{{ p.ws[-1] }}.jpg" data-index="{{ loop.index0 }}" style="--ar:{{ ar }}">
+    <img src="{{ root }}{{ p.p }}w{{ p.ws[0] }}.jpg" srcset="{{ srcset(p, root) }}"
+         sizes="(max-width: 700px) {{ (ar * 220)|round|int }}px, {{ (ar * 400)|round|int }}px"
+         width="{{ p.w }}" height="{{ p.h }}" alt="{{ p.t or p.c }}"{% if loop.index > 8 %} loading="lazy"{% endif %} decoding="async">
+  </a>
+{% endfor %}
+</div>
+{% endblock %}
+{% block after %}
+<div class="viewer" id="viewer" hidden role="dialog" aria-modal="true" aria-label="Photo viewer">
+  <div class="v-stage">
+    <div class="v-layer"><img class="v-ph" alt=""><img class="v-img" alt=""><div class="v-tiles"></div></div>
+  </div>
+  <div class="v-bar">
+    <span class="v-count"></span>
+    <span class="v-title"></span>
+    <span class="v-actions">
+      <button type="button" class="v-btn v-zoom" aria-label="Zoom" title="Zoom (double-click)"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 21 21M10.5 7.5v6M7.5 10.5h6"/></svg></button>
+      <button type="button" class="v-btn v-info" aria-label="Details" title="Details (i)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/></svg></button>
+      <button type="button" class="v-btn v-close" aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    </span>
+  </div>
+  <button type="button" class="v-nav v-prev" aria-label="Previous photo"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+  <button type="button" class="v-nav v-next" aria-label="Next photo"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+  <div class="v-panel" hidden></div>
+  <div class="v-zoomlevel" aria-live="polite"></div>
+</div>
+<script type="application/json" id="photo-data" data-root="{{ root }}">{{ data|safe }}</script>
+{% endblock %}

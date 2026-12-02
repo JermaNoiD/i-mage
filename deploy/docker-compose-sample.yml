@@ -1,0 +1,34 @@
+# I-Mage publisher. It renders the public galleries and pushes them to the RustFS bucket.
+# It is a run-and-exit job with no ports: the public site is the bucket, served by Traefik
+# (see traefik-photos-labels.yml).
+#
+#   docker compose -f deploy/docker-compose-sample.yml run --rm i-mage scan
+#   docker compose -f deploy/docker-compose-sample.yml run --rm i-mage setup-bucket   # once
+#   docker compose -f deploy/docker-compose-sample.yml run --rm i-mage publish --dry-run
+#   docker compose -f deploy/docker-compose-sample.yml run --rm i-mage publish
+#
+# S3_KEY / S3_SECRET come from a .env file beside this one (never commit it):
+#   S3_KEY=...
+#   S3_SECRET=...
+services:
+  i-mage:
+    image: i-mage:dev
+    build: ..
+    user: "1024:100"  # owner of the library/config/data folders on the NAS
+    environment:
+      S3_ENDPOINT: http://rustfs:9000
+      S3_BUCKET: photos
+      S3_KEY: ${S3_KEY:?set S3_KEY in .env}
+      S3_SECRET: ${S3_SECRET:?set S3_SECRET in .env}
+      RENDITION_WIDTHS: "400,800,1200,1600,2400,3200"
+      TILE_SIZE: "512"
+      RENDER_WORKERS: "2"  # ~2 GB of RAM per worker for 100 MP photos
+    volumes:
+      - /path/to/photos/library:/library:ro
+      - /path/to/i-mage/config:/config:ro
+      - /path/to/i-mage/data:/data
+    networks: [proxy]
+
+networks:
+  proxy:
+    external: true  # the network RustFS is on

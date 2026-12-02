@@ -1,2 +1,155 @@
 # I-Mage
 
+Self-hosted photo hosting that keeps HDR. Galleries, thumbnails and zoom tiles stay HDR. The full
+plan also covers encrypted client shares and raw culling.
+
+Most hosting tools resize the SDR part of an HDR JPEG and throw away its **gain map** (the hidden second
+image that tells HDR screens how much brighter each area should be). Their thumbnails come out flat.
+I-Mage resizes the photo and its gain map together, so every size keeps HDR.
+
+## Status
+
+Built so far:
+
+- **Library**: plain folders. Every folder of JPEGs is a gallery, set up with an optional `gallery.yaml`.
+- **Renditions**: each photo at several widths, so the browser can pick a sharp size for the screen. Also
+  a deep-zoom tile pyramid. Every file keeps the original's gain map, colour profile and HDR settings.
+- **Public site**: a static site built from the public galleries only. It has a justified photo grid, a
+  full-screen viewer with deep zoom down to 100%, CSS themes and a fade-in loading screen. It is published
+  to a RustFS/S3 bucket and served by Traefik, so no app server is exposed.
+- **Command line** and **Docker image**.
+
+Still to come: encrypted client shares, the web admin (upload and ingest), raw culling, and the round trip
+with your editing apps.
+
+## Library layout
+
+```
+library/
+  portfolio/
+    gallery.yaml
+    Scotland_0213.jpg
+  clients/smith-wedding/
+    gallery.yaml
+    ...
+```
+
+`gallery.yaml`: every setting is optional.
+
+```yaml
+title: Smith Wedding
+description: June 2026, Edinburgh
+visibility: private      # public | private (default: private, so new folders never go public by accident)
+downloads: default       # default | yes | no: whether clients may download originals
+sort: name               # name | taken | manual
+order: [first.jpg, second.jpg]   # used with sort: manual
+cover: first.jpg
+theme: ''                # theme name (default: the site theme)
+```
+
+Folders named `@eaDir`, `#recycle`, or starting with `.` or `_` are skipped. Photo titles and captions
+come from the JPEG's own metadata (`dc:title` and `dc:description`, as written by Lightroom, Capture One
+and similar apps).
+
+## Commands
+
+```sh
+docker build -f dockerfile -t i-mage:dev .
+I="docker run --rm -v /photos/library:/library:ro -v /photos/i-mage-config:/config:ro -v i-mage-data:/data i-mage:dev"
+$I scan                  # galleries, visibility, photo counts
+$I inspect /library/portfolio/Scotland_0213.jpg
+$I render                # renditions for every photo (only new or changed ones)
+$I build                 # the public site into /data/site
+docker run --rm -p 127.0.0.1:8080:8080 -v i-mage-data:/data i-mage:dev serve   # preview it
+$I setup-bucket          # once: create the bucket, allow anonymous reads (never listing)
+$I publish --dry-run     # what would change in the bucket
+$I publish
+```
+
+`build` and `publish` render whatever is missing first. They upload only what changed, and delete what the
+site no longer holds: a gallery switched to private disappears on the next publish. They refuse to prune
+a folder or bucket prefix that doesn't carry I-Mage's `.i-mage-site` marker, so a wrong `S3_BUCKET`
+can't wipe another bucket. `shares/` is never touched; it is reserved for encrypted shares.
+
+A full sample setup is in [`deploy/`](deploy/):
+
+- `docker-compose-sample.yml`: the publisher job.
+- `traefik-photos-labels.yml`: the `photos.<domain>` route, as labels for the existing `rustfs` container.
+
+The route only passes GET and HEAD. It maps `/gallery/` to `index.html` and shows the site's 404 page for
+missing files. It also adds a strict Content Security Policy and strips the S3 headers.
+
+## The site
+
+Site files and settings live in `/config`:
+
+```
+config/
+  site.yaml
+  custom.css            # optional, loaded after the theme
+  themes/<name>/theme.css
+  assets/               # logo, font files
+```
+
+```yaml
+title: Jermanoid Photography
+description: Landscapes and travel
+base_url: https://photos.example.com   # for link previews (og:image)
+theme: dark                            # dark | light | a folder in themes/
+custom_css: custom.css
+footer: © 2026 Jermanoid
+show_exif: true                        # camera, lens and exposure in the viewer
+fonts:
+  - {family: Cormorant, file: fonts/Cormorant.woff2, weight: 400}
+loading:                               # the fade-in screen; false turns it off
+  text: JERMANOID
+  subtext: photography
+  logo: logo.svg
+  font: Cormorant
+  background: '#000'
+  color: '#fff'
+  hold: 1.2                            # seconds before it fades to the gallery
+  once: session                        # session (once per visit) | always
+```
+
+A theme is a set of CSS variables: colours, fonts, page margin, photo gap and row height. Copy
+`app/i_mage/site/themes/dark.css` to start your own. Every setting is validated, so a typo or an unsafe
+value stops the build with a message instead of shipping a broken site.
+
+**Viewer:** use arrow keys, swipe or the side buttons to move between photos. Double-click or
+double-tap, scroll, pinch, or press `1` to zoom to 100%; `0` fits the photo again. Press `i` for details
+and `Esc` to close. Each photo has its own link (`/portfolio/#scotland-0213`). Every pixel is drawn by
+an `<img>` (never a canvas), because browsers only render HDR in images.
+
+## Settings
+
+| Variable | Default | |
+|---|---|---|
+| `LIBRARY_DIR` | `/library` | Galleries. A read-only mount is fine. |
+| `CONFIG_DIR` | `/config` | `site.yaml`, themes and assets. A read-only mount is fine. |
+| `DATA_DIR` | `/data` | Renditions, the built site and app state. Use a local disk. |
+| `RENDITION_WIDTHS` | `400,800,1200,1600,2400,3200` | Width ladder |
+| `TILE_SIZE` | `512` | Zoom tile size |
+| `JPEG_QUALITY` / `TILE_QUALITY` | `90` / `85` | |
+| `RENDER_WORKERS` | `2` | Each 100 MP photo needs about 2 GB of RAM while rendering. |
+| `S3_ENDPOINT` | | For example `http://rustfs:9000` |
+| `S3_BUCKET` / `S3_PREFIX` | / empty | Where the site goes. Give it its own bucket or prefix. |
+| `S3_KEY` / `S3_SECRET` | | Credentials with write access to that bucket |
+| `S3_REGION` | `us-east-1` | |
+| `PUBLISH_WORKERS` | `16` | Parallel uploads |
+
+Renditions are written to `/data/renditions/<content hash>/` and published under
+`r/<content hash>-<settings hash>/`. Published files carry no EXIF, so GPS and serial numbers never leave
+the library. File names and folder paths of the originals aren't published either.
+
+## Development
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -m pytest tests
+```
+
+Put a real gain-map JPEG at `./Scotland_0213.jpg` to run the real-file test. Sample photos are git-ignored.
+
+`scripts/hdrcheck.swift` measures HDR headroom with Core Image (macOS):
+`swiftc -O scripts/hdrcheck.swift -o hdrcheck && ./hdrcheck file.jpg`

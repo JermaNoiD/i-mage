@@ -1,0 +1,17 @@
+/* Built-in theme: light. Copy this file to <config>/themes/<name>/theme.css to make your own. */
+:root {
+  --bg: #f5f4f1;
+  --fg: #1c1c1e;
+  --muted: #6e6e73;
+  --accent: #8a6a2e;
+  --card: #e6e4df;
+  --border: #d9d6cf;
+  --viewer-bg: #0b0b0c;
+  --font-body: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-heading: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --edge: clamp(1rem, 3vw, 2.5rem);
+  --gap: 8px;
+  --row-h: 300px;
+  --row-h-phone: 170px;
+  --radius: 2px;
+}
