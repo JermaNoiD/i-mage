@@ -23,6 +23,17 @@ def _int(name: str, default: int, lo: int, hi: int) -> int:
     return value
 
 
+def _bool(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name, '').strip().lower()
+    if not raw:
+        return default
+    if raw in ('1', 'true', 'yes', 'on'):
+        return True
+    if raw in ('0', 'false', 'no', 'off'):
+        return False
+    raise ConfigError(f'{name} must be true or false, got {raw!r}')
+
+
 def _widths(raw: str) -> tuple[int, ...]:
     try:
         widths = sorted({int(w) for w in raw.split(',') if w.strip()})
@@ -64,6 +75,22 @@ class Config:
     s3_secret: str = ''
     s3_prefix: str = ''
     publish_workers: int = 16
+    # Web admin (step 4)
+    inbox_dir: str = ''  # new photos waiting to be sorted into galleries (default <library>/_inbox)
+    trash_dir: str = ''  # deleted photos, until the trash is emptied (default <library>/_trash)
+    ingest_dir: str = ''  # watched drop folder; '' = off
+    admin_bind: str = '0.0.0.0'
+    admin_port: int = 8090
+    admin_threads: int = 8
+    admin_cookie_secure: bool = False  # set when the admin is only reached over HTTPS
+    admin_trust_proxy: bool = False  # honour X-Forwarded-For/-Proto from one reverse proxy
+    max_upload_mb: int = 2048
+
+    def __post_init__(self):
+        if not self.inbox_dir:
+            object.__setattr__(self, 'inbox_dir', os.path.join(self.library_dir, '_inbox'))
+        if not self.trash_dir:
+            object.__setattr__(self, 'trash_dir', os.path.join(self.library_dir, '_trash'))
 
     @property
     def s3_enabled(self) -> bool:
@@ -91,10 +118,19 @@ class Config:
             s3_secret=os.getenv('S3_SECRET', '').strip(),
             s3_prefix=_prefix(os.getenv('S3_PREFIX', '')),
             publish_workers=_int('PUBLISH_WORKERS', 16, 1, 64),
+            inbox_dir=os.getenv('INBOX_DIR', '').strip(),
+            trash_dir=os.getenv('TRASH_DIR', '').strip(),
+            ingest_dir=os.getenv('INGEST_DIR', '').strip(),
+            admin_bind=os.getenv('ADMIN_BIND', '0.0.0.0').strip() or '0.0.0.0',
+            admin_port=_int('ADMIN_PORT', 8090, 1, 65535),
+            admin_threads=_int('ADMIN_THREADS', 8, 2, 64),
+            admin_cookie_secure=_bool('ADMIN_COOKIE_SECURE'),
+            admin_trust_proxy=_bool('ADMIN_TRUST_PROXY'),
+            max_upload_mb=_int('MAX_UPLOAD_MB', 2048, 1, 65536),
         )
 
     def describe(self) -> str:
         return (f'library={self.library_dir} data={self.data_dir} widths={",".join(map(str, self.rendition_widths))} '
                 f'tile={self.tile_size} quality={self.jpeg_quality}/{self.tile_quality} workers={self.render_workers} '
                 f'config={self.config_dir} s3={"s3://" + self.s3_bucket + "/" + self.s3_prefix if self.s3_enabled else "off"} '
-                f'secret={"set" if self.s3_secret else "unset"}')
+                f'secret={"set" if self.s3_secret else "unset"} inbox={self.inbox_dir} ingest={self.ingest_dir or "off"}')

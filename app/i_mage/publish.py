@@ -192,7 +192,7 @@ class S3Target:
             for group in groups:  # a group finishes before the next starts: pages never go up early
                 for _ in pool.map(self._put, group):
                     done += 1
-                    if done % 500 == 0:
+                    if done % 100 == 0 or done == len(plan.uploads):
                         log(f'  uploaded {done}/{len(plan.uploads)}')
         for i in range(0, len(plan.deletes), 1000):
             batch = plan.deletes[i:i + 1000]

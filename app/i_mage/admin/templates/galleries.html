@@ -1,0 +1,11 @@
+{% extends 'base.html' %}
+{% block title %}Galleries{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Galleries</h1>
+  <div class="head-actions"><button class="btn primary" type="button" data-new-gallery>New gallery</button></div>
+</div>
+<p class="muted lead">Each gallery is a folder in your library. Public ones go on the site when you publish; private ones are only seen through shares.</p>
+<div data-galleries class="cards"><p class="muted">Loading…</p></div>
+{% include '_new_gallery.html' %}
+{% endblock %}

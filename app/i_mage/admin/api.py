@@ -1,0 +1,478 @@
+"""JSON API behind the admin pages. Every route is signed-in only and every change needs the CSRF header
+(both enforced in app.before_request)."""
+from __future__ import annotations
+
+import os
+import time
+
+from flask import Blueprint, g, jsonify, request
+
+from ..app_settings import SettingsError
+from ..auth import AuthError
+from ..curate import CurateError
+from ..library import GallerySettings, Library, LibraryError
+from ..shares import ShareError, now_utc, parse_expiry
+from ..site_config import SiteConfig
+
+bp = Blueprint('api', __name__, url_prefix='/api')
+MAX_JSON = 1 << 20
+
+
+class ApiError(Exception):
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.status = status
+
+
+@bp.errorhandler(ApiError)
+def _api_error(e: ApiError):
+    return jsonify(error=str(e)), e.status
+
+
+@bp.errorhandler(LibraryError)  # CurateError, ShareError, SiteConfigError are LibraryErrors
+def _library_error(e):
+    return jsonify(error=str(e)), 400
+
+
+@bp.errorhandler(SettingsError)
+@bp.errorhandler(AuthError)
+def _value_error(e):
+    return jsonify(error=str(e)), 400
+
+
+def body() -> dict:
+    if request.content_length and request.content_length > MAX_JSON:
+        raise ApiError('request too large', 413)
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise ApiError('expected a JSON object', 415)
+    return data
+
+
+def svc():
+    return g.svc
+
+
+def _refs(data: dict) -> list[tuple[str, str]]:
+    photos = data.get('photos')
+    if not isinstance(photos, list) or not photos or len(photos) > 5000:
+        raise ApiError('choose some photos')
+    out = []
+    for p in photos:
+        if not isinstance(p, dict) or p.get('area') not in ('library', 'inbox', 'trash') or not isinstance(p.get('rel'), str):
+            raise ApiError('bad photo reference')
+        out.append((p['area'], p['rel']))
+    return out
+
+
+def _photo(area: str, path: str, name: str | None = None, size: int | None = None) -> dict:
+    s = svc()
+    info = s.previews.info(path)
+    if size is None:
+        size = os.stat(path).st_size
+    return {'area': area, 'rel': s.ws.rel(area, path), 'name': name or os.path.basename(path), 'size': size, **info}
+
+
+# ----- status ---------------------------------------------------------------------------------------
+
+@bp.get('/status')
+def status():
+    s = svc()
+    return jsonify(previews=s.previews.pending(), jobs=[j.to_dict() for j in s.jobs.active()], state=s.state.get(),
+                   inbox=sum(len(b['photos']) for b in s.ws.batches()))
+
+
+# ----- inbox ----------------------------------------------------------------------------------------
+
+@bp.get('/inbox')
+def inbox():
+    s = svc()
+    batches = []
+    for b in s.ws.batches():
+        batches.append({'name': b['name'], 'mtime': b['mtime'],
+                        'photos': [_photo('inbox', p['path'], p['name'], p['size']) for p in b['photos']]})
+    return jsonify(batches=batches, ingest=s.ingester.status(), trash=s.ws.trash_summary(),
+                   grouping=s.settings.get('inbox.grouping'), max_upload_mb=s.cfg.max_upload_mb,
+                   previews=s.previews.pending())
+
+
+@bp.post('/inbox/batches')
+def new_batch():
+    data = body()
+    s = svc()
+    if s.settings.get('inbox.grouping') == 'date':
+        return jsonify(batch=None)  # each photo goes to the folder of the day it was taken
+    return jsonify(batch=s.ws.new_batch(str(data.get('label') or 'Upload')))
+
+
+@bp.put('/upload')
+def upload():
+    """Raw body = the file (streamed to disk, never held in memory). ?name=…&batch=…"""
+    s = svc()
+    name = request.args.get('name', '')
+    batch = request.args.get('batch')
+    length = request.content_length
+    limit = s.cfg.max_upload_mb * 1024 * 1024
+    if length is not None and length > limit:
+        raise ApiError(f'{name} is larger than the {s.cfg.max_upload_mb} MB limit', 413)
+    r = s.ws.receive(request.stream, name, batch if batch else None, limit=limit)
+    if r.status == 'added':
+        s.previews.request([os.path.join(s.ws._batch_dir(r.batch), r.name)], front=True)
+    return jsonify(status=r.status, name=r.name, batch=r.batch, existing=r.existing)
+
+
+@bp.post('/ingest/run')
+def ingest_run():
+    s = svc()
+    if not s.ingester.configured:
+        raise ApiError('No ingest folder is set up (INGEST_DIR).')
+    s.ingester.poke()
+    return jsonify(ok=True)
+
+
+@bp.post('/photos/move')
+def move_photos():
+    data = body()
+    s = svc()
+    refs = _refs(data)
+    to = data.get('to') or {}
+    if 'gallery' in to:
+        result = s.ws.move_to_gallery(refs, str(to['gallery']))
+    elif to.get('inbox'):
+        result = s.ws.move_to_inbox(refs, label=str(to.get('label') or 'Returned'))
+    else:
+        raise ApiError('choose where to move them')
+    if any(a == 'library' for a, _ in refs) or 'gallery' in to:
+        s.state.touch()
+    return jsonify(result)
+
+
+@bp.post('/photos/trash')
+def trash_photos():
+    data = body()
+    s = svc()
+    refs = _refs(data)
+    n = s.ws.trash(refs)
+    if any(a == 'library' for a, _ in refs):
+        s.state.touch()
+    return jsonify(trashed=n, trash=s.ws.trash_summary())
+
+
+@bp.post('/trash/restore')
+def trash_restore():
+    body()
+    return jsonify(svc().ws.restore_trash())
+
+
+@bp.post('/trash/empty')
+def trash_empty():
+    body()
+    s = svc()
+    return jsonify(deleted=s.ws.empty_trash(), trash=s.ws.trash_summary())
+
+
+# ----- galleries ------------------------------------------------------------------------------------
+
+def _settings_json(st: GallerySettings) -> dict:
+    return {k: (list(getattr(st, k)) if isinstance(getattr(st, k), tuple) else getattr(st, k)) for k in GallerySettings.FIELDS}
+
+
+@bp.get('/galleries')
+def galleries():
+    s = svc()
+    try:
+        gals = Library(s.cfg.library_dir).galleries()
+    except LibraryError as e:
+        raise ApiError(f'The library has a problem: {e}', 409) from e
+    shares = s.shares.all()
+    out = []
+    for gal in gals:
+        if not gal.rel:
+            continue  # photos loose in the library root: not managed here
+        cover = gal.cover
+        active = [sh for sh in shares if sh.active() and sh.gallery == gal.rel]
+        out.append({'rel': gal.rel, 'slug': gal.slug, 'title': gal.title, 'visibility': gal.settings.visibility,
+                    'photos': len(gal.photos), 'shares': len(active), 'description': gal.settings.description,
+                    'cover': _photo('library', cover.path, cover.name, cover.size) if cover else None})
+    return jsonify(galleries=out, state=s.state.get())
+
+
+@bp.post('/galleries')
+def create_gallery():
+    data = body()
+    s = svc()
+    visibility = data.get('visibility', 'private')
+    if visibility not in ('public', 'private'):
+        raise ApiError('visibility must be public or private')
+    rel = s.ws.create_gallery(str(data.get('rel') or ''), str(data.get('title') or ''), visibility)
+    s.state.touch()
+    return jsonify(rel=rel)
+
+
+def _rel_arg() -> str:
+    rel = (request.args.get('rel') or '').strip('/')
+    if not rel:
+        raise ApiError('which gallery?')
+    return rel
+
+
+@bp.get('/gallery')
+def gallery_get():
+    s = svc()
+    rel = _rel_arg()
+    try:
+        gal = Library(s.cfg.library_dir).gallery(rel)
+    except LibraryError as e:
+        raise ApiError(str(e), 404) from e
+    shares = [_share_json(sh) for sh in s.shares.all() if sh.gallery == gal.rel]
+    return jsonify(rel=gal.rel, slug=gal.slug, title=gal.title, settings=_settings_json(gal.settings),
+                   photos=[_photo('library', p.path, p.name, p.size) for p in gal.photos],
+                   cover=gal.cover.name if gal.cover else '', shares=shares,
+                   public_url=_public_url(gal.slug) if gal.public else '')
+
+
+@bp.patch('/gallery')
+def gallery_patch():
+    data = body()
+    s = svc()
+    rel = _rel_arg()
+    changes = data.get('settings') or {}
+    if not isinstance(changes, dict):
+        raise ApiError('settings must be an object')
+    st = s.ws.update_gallery(rel, changes)
+    s.state.touch()
+    return jsonify(settings=_settings_json(st))
+
+
+@bp.post('/gallery/rename')
+def gallery_rename():
+    data = body()
+    s = svc()
+    new_rel = s.ws.rename_gallery(_rel_arg(), str(data.get('to') or ''), s.shares)
+    s.state.touch()
+    return jsonify(rel=new_rel)
+
+
+@bp.delete('/gallery')
+def gallery_delete():
+    body()
+    s = svc()
+    result = s.ws.delete_gallery(_rel_arg(), s.shares)
+    s.state.touch()
+    return jsonify(result)
+
+
+@bp.post('/gallery/order')
+def gallery_order():
+    data = body()
+    names = data.get('names')
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise ApiError('names must be a list of file names')
+    s = svc()
+    st = s.ws.reorder(_rel_arg(), names)
+    s.state.touch()
+    return jsonify(settings=_settings_json(st))
+
+
+# ----- shares ---------------------------------------------------------------------------------------
+
+def _site() -> SiteConfig:
+    try:
+        return SiteConfig.load(svc().cfg.config_dir)
+    except LibraryError as e:
+        raise ApiError(f'site.yaml has a problem: {e}', 409) from e
+
+
+def _public_url(slug: str) -> str:
+    base = _site().base_url
+    return f'{base}/{slug}/' if base else ''
+
+
+def _share_json(sh) -> dict:
+    site = _site()
+    return {'id': sh.id, 'gallery': sh.gallery, 'title': sh.title, 'note': sh.note, 'status': sh.status(),
+            'created': sh.created, 'expires': sh.expires, 'downloads': sh.downloads, 'password': sh.password,
+            'revoked': sh.revoked, 'url': sh.url(site.base_url), 'full_url': bool(site.base_url)}
+
+
+def _republish_shares(reason: str):
+    s = svc()
+    if not s.cfg.s3_enabled:
+        return None
+    return s.jobs.submit('shares', f'Update shares ({reason})', ['publish', '--shares-only']).to_dict()
+
+
+def _share_password(data: dict) -> str | None:
+    pw = data.get('password')
+    if pw in (None, ''):
+        return None
+    pw = str(pw)
+    if len(pw) < 8:
+        raise ApiError('Use a share password of at least 8 characters.')
+    return pw
+
+
+@bp.get('/shares')
+def shares_list():
+    s = svc()
+    site = _site()
+    return jsonify(shares=[_share_json(sh) for sh in reversed(s.shares.all())], s3=s.cfg.s3_enabled,
+                   defaults={'expires_days': site.shares.expires_days, 'downloads': site.shares.downloads},
+                   base_url=site.base_url)
+
+
+@bp.post('/shares')
+def shares_create():
+    data = body()
+    s = svc()
+    site = _site()
+    gal = Library(s.cfg.library_dir).gallery(str(data.get('gallery') or ''))
+    downloads = data.get('downloads', 'default')
+    if downloads not in ('default', 'yes', 'no'):
+        raise ApiError('downloads must be default, yes or no')
+    expires = parse_expiry(data.get('expires') or None, site.shares.expires_days)
+    sh = s.shares.create(gal.rel, expires, downloads, _share_password(data), str(data.get('title') or ''),
+                         str(data.get('note') or ''))
+    return jsonify(share=_share_json(sh), job=_republish_shares('new share'))
+
+
+@bp.patch('/shares/<share_id>')
+def shares_update(share_id: str):
+    data = body()
+    s = svc()
+    site = _site()
+    sh = s.shares.get(share_id)
+    if sh.revoked:
+        raise ApiError('This share was revoked; make a new one instead.')
+    if 'title' in data:
+        sh.title = str(data['title'] or '').strip()
+    if 'note' in data:
+        sh.note = str(data['note'] or '').strip()
+    if 'downloads' in data:
+        if data['downloads'] not in ('default', 'yes', 'no'):
+            raise ApiError('downloads must be default, yes or no')
+        sh.downloads = data['downloads']
+    if data.get('expires'):
+        sh.set_expiry(parse_expiry(str(data['expires']), site.shares.expires_days))
+    if data.get('remove_password'):
+        sh.set_secret(None)
+    elif data.get('password'):
+        sh.set_secret(_share_password(data))
+    s.shares.save(sh)
+    return jsonify(share=_share_json(sh), job=_republish_shares('share changed'))
+
+
+@bp.post('/shares/<share_id>/revoke')
+def shares_revoke(share_id: str):
+    body()
+    s = svc()
+    sh = s.shares.get(share_id)
+    if not sh.revoked:
+        sh.revoked = now_utc().isoformat()
+        s.shares.save(sh)
+    return jsonify(share=_share_json(sh), job=_republish_shares('share revoked'))
+
+
+# ----- publishing -----------------------------------------------------------------------------------
+
+@bp.get('/jobs')
+def jobs_list():
+    s = svc()
+    return jsonify(jobs=[j.to_dict() for j in s.jobs.all()], s3=s.cfg.s3_enabled, state=s.state.get(),
+                   missing=s.cfg.s3_missing())
+
+
+@bp.get('/jobs/<job_id>')
+def jobs_get(job_id: str):
+    job = svc().jobs.get(job_id)
+    if job is None:
+        raise ApiError('no such job', 404)
+    return jsonify(job=job.to_dict(log_lines=int(request.args.get('log', 200))))
+
+
+@bp.post('/jobs/<job_id>/cancel')
+def jobs_cancel(job_id: str):
+    body()
+    job = svc().jobs.cancel(job_id)
+    if job is None:
+        raise ApiError('no such job', 404)
+    return jsonify(job=job.to_dict())
+
+
+@bp.post('/publish')
+def publish():
+    data = body()
+    s = svc()
+    if not s.cfg.s3_enabled:
+        raise ApiError(f'Publishing needs {", ".join(s.cfg.s3_missing())} in the admin\'s environment.', 409)
+    args = ['publish']
+    title = 'Publish site and shares'
+    if data.get('dry_run'):
+        args.append('--dry-run')
+        title = 'Check what a publish would change'
+    job = s.jobs.submit('check' if data.get('dry_run') else 'publish', title, args)
+    return jsonify(job=job.to_dict())
+
+
+# ----- settings and accounts ------------------------------------------------------------------------
+
+@bp.get('/settings')
+def settings_get():
+    s = svc()
+    site = None
+    site_error = ''
+    try:
+        st = SiteConfig.load(s.cfg.config_dir)
+        site = {'title': st.title, 'description': st.description, 'base_url': st.base_url, 'theme': st.theme,
+                'footer': st.footer, 'show_exif': st.show_exif, 'custom_css': st.custom_css,
+                'fonts': [f.family for f in st.fonts],
+                'loading': {'enabled': st.loading.enabled, 'text': st.loading.text, 'subtext': st.loading.subtext,
+                            'logo': st.loading.logo, 'font': st.loading.font, 'hold': st.loading.hold,
+                            'once': st.loading.once},
+                'shares': {'downloads': st.shares.downloads, 'expires_days': st.shares.expires_days}}
+    except LibraryError as e:
+        site_error = str(e)
+    cfg = s.cfg
+    return jsonify(schema=s.settings.schema(), values=s.settings.values(), site=site, site_error=site_error,
+                   site_file=os.path.join(cfg.config_dir, 'site.yaml'),
+                   paths={'library': cfg.library_dir, 'inbox': cfg.inbox_dir, 'trash': cfg.trash_dir,
+                          'ingest': cfg.ingest_dir, 'data': cfg.data_dir, 'config': cfg.config_dir},
+                   s3={'enabled': cfg.s3_enabled, 'bucket': cfg.s3_bucket, 'prefix': cfg.s3_prefix,
+                       'endpoint': cfg.s3_endpoint})
+
+
+@bp.patch('/settings')
+def settings_patch():
+    data = body()
+    s = svc()
+    values = s.settings.update(data.get('values') or {})
+    s.ingester.poke()
+    return jsonify(values=values)
+
+
+@bp.get('/users')
+def users_list():
+    s = svc()
+    return jsonify(users=[{'name': u.name, 'role': u.role, 'created': u.created, 'me': u.name == g.user.name}
+                          for u in s.users.all()])
+
+
+@bp.post('/users')
+def users_add():
+    data = body()
+    user = svc().users.add(str(data.get('name') or ''), str(data.get('password') or ''), 'admin')
+    return jsonify(name=user.name)
+
+
+@bp.delete('/users/<name>')
+def users_remove(name: str):
+    body()
+    if name == g.user.name:
+        raise ApiError("You can't remove your own account while signed in to it.")
+    svc().users.remove(name)
+    return jsonify(ok=True)
+
+
+@bp.get('/time')
+def server_time():  # lets the page show "x minutes ago" without trusting the browser's clock
+    return jsonify(now=time.time())

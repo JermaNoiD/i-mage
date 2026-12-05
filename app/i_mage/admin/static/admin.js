@@ -1,0 +1,1039 @@
+/* I-Mage admin: plain JS, no build step. Every page's data comes from /api; text from the server is only ever
+   inserted with textContent (never innerHTML). */
+'use strict';
+
+const CSRF = document.querySelector('meta[name="csrf"]')?.content || '';
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+/* replaceChildren that skips null/false (optional parts), like el() does. */
+function fill(node, ...children) {
+  node.replaceChildren(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
+  return node;
+}
+
+function el(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === 'class') node.className = v;
+    else if (k === 'text') node.textContent = v;
+    else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+    else if (k === 'dataset') Object.assign(node.dataset, v);
+    else node.setAttribute(k, v === true ? '' : String(v));
+  }
+  for (const c of children.flat()) {
+    if (c === null || c === undefined || c === false) continue;
+    node.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return node;
+}
+
+async function api(method, url, data) {
+  const opts = { method, headers: { 'X-CSRF-Token': CSRF, Accept: 'application/json' }, credentials: 'same-origin' };
+  if (data !== undefined) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(data);
+  }
+  let res;
+  try {
+    res = await fetch(url, opts);
+  } catch (e) {
+    throw new Error("Can't reach the admin. Is it running?");
+  }
+  let payload = {};
+  try { payload = await res.json(); } catch (e) { /* not JSON */ }
+  if (res.status === 401) { location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search); }
+  if (!res.ok) throw new Error(payload.error || `${res.status} ${res.statusText}`);
+  return payload;
+}
+
+function toast(msg, kind = '') {
+  const box = $('.toasts');
+  if (!box) return;
+  const t = el('div', { class: 'toast ' + kind, role: kind === 'error' ? 'alert' : 'status', text: msg });
+  box.append(t);
+  setTimeout(() => t.remove(), kind === 'error' ? 9000 : 4500);
+}
+
+const fail = (e) => toast(e.message || String(e), 'error');
+
+function fmtBytes(n) {
+  if (!n) return '0 B';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.min(u.length - 1, Math.floor(Math.log(n) / Math.log(1000)));
+  return (n / 1000 ** i).toFixed(i >= 2 ? 1 : 0) + ' ' + u[i];
+}
+
+function fmtAgo(ts) {
+  if (!ts) return 'never';
+  const s = Math.max(0, Date.now() / 1000 - ts);
+  if (s < 50) return 'just now';
+  if (s < 3600) return Math.round(s / 60) + ' min ago';
+  if (s < 86400) return Math.round(s / 3600) + ' h ago';
+  return new Date(ts * 1000).toLocaleDateString();
+}
+
+function fmtDate(iso) {
+  if (!iso) return 'never';
+  const d = new Date(iso);
+  return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+}
+
+function progressFill(pct) {
+  const i = el('i');
+  i.style.width = pct + '%';  // CSSOM, not a style attribute: the CSP allows no inline styles
+  return i;
+}
+
+function plural(n, one, many) { return `${n} ${n === 1 ? one : (many || one + 's')}`; }
+
+async function copyText(text, input) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (e) { /* fall through */ }
+  // Plain-http LAN admin: the async clipboard API is off, so copy through a selected field.
+  const field = input || el('textarea', { class: 'offscreen' }, text);
+  if (!input) document.body.append(field);
+  field.focus();
+  field.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+  if (!input) field.remove();
+  return ok;
+}
+
+function confirmDialog(message, okLabel = 'OK', danger = false) {
+  return new Promise((resolve) => {
+    const d = el('dialog', { class: 'modal' },
+      el('form', { method: 'dialog', class: 'stack' },
+        el('p', { text: message }),
+        el('div', { class: 'row end' },
+          el('button', { class: 'btn ghost', value: 'cancel' }, 'Cancel'),
+          el('button', { class: 'btn ' + (danger ? 'danger' : 'primary'), value: 'ok' }, okLabel))));
+    document.body.append(d);
+    d.addEventListener('close', () => { resolve(d.returnValue === 'ok'); d.remove(); });
+    d.showModal();
+  });
+}
+
+/* Wire a <dialog><form method=dialog> so Save runs `onSave(formData)` and stays open on errors. */
+function dialogForm(dialog, onSave) {
+  const form = $('form', dialog);
+  const err = $('[data-error]', dialog);
+  form.addEventListener('submit', async (e) => {
+    if (e.submitter && e.submitter.value === 'cancel') return;
+    e.preventDefault();
+    if (!form.reportValidity()) return;
+    if (err) err.hidden = true;
+    const btn = e.submitter;
+    if (btn) btn.disabled = true;
+    try {
+      const keep = await onSave(new FormData(form));
+      if (!keep) dialog.close('ok');
+    } catch (ex) {
+      if (err) { err.textContent = ex.message; err.hidden = false; } else fail(ex);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+}
+
+/* ----- status in the top bar ----------------------------------------------------------------------- */
+
+const Status = {
+  listeners: [],
+  async poll() {
+    try {
+      const s = await api('GET', '/api/status');
+      const count = $('[data-count="inbox"]');
+      if (count) { count.textContent = s.inbox; count.hidden = !s.inbox; }
+      const dot = $('[data-unpublished]');
+      if (dot) dot.hidden = !s.state.unpublished;
+      const act = $('[data-activity]');
+      if (act) {
+        const bits = [];
+        for (const j of s.jobs) bits.push(j.state === 'running' ? `${j.title}: ${j.phase}${j.total ? ` ${j.done}/${j.total}` : ''}` : `${j.title} (waiting)`);
+        if (s.previews) bits.push(`Preparing ${plural(s.previews, 'preview')}`);
+        act.textContent = bits.join(' · ');
+        act.hidden = !bits.length;
+      }
+      this.listeners.forEach((f) => f(s));
+    } catch (e) { /* the next poll will tell */ }
+    setTimeout(() => this.poll(), document.hidden ? 15000 : 4000);
+  },
+};
+
+/* ----- photo grid with selection and lightbox ---------------------------------------------------------- */
+
+const PREVIEW_WIDTHS = [400, 1200, 2400];
+
+function previewSrc(p, w) { return `/media/p/${p.key}/w${w}.jpg`; }
+
+function previewWidths(p) {
+  const ws = PREVIEW_WIDTHS.filter((w) => w < p.w);
+  if (p.w <= 2400) ws.push(p.w);
+  return ws.length ? ws : [p.w];
+}
+
+class PhotoGrid {
+  constructor({ onChange, draggable = false, onReorder = null } = {}) {
+    this.photos = [];
+    this.selected = new Set();
+    this.anchor = null;
+    this.onChange = onChange || (() => {});
+    this.draggable = draggable;
+    this.onReorder = onReorder;
+    this.tiles = new Map();
+    this.cover = '';
+  }
+
+  id(p) { return p.area + ':' + p.rel; }
+
+  set(photos) {
+    this.photos = photos;
+    const ids = new Set(photos.map((p) => this.id(p)));
+    for (const s of [...this.selected]) if (!ids.has(s)) this.selected.delete(s);
+  }
+
+  tile(p) {
+    const id = this.id(p);
+    let t = this.tiles.get(id);
+    const sig = [p.key, p.ready, p.error, this.cover === p.name].join('|');
+    if (t && t.dataset.sig === sig) {
+      t.classList.toggle('selected', this.selected.has(id));
+      return t;
+    }
+    const sizes = '(max-width: 640px) 33vw, 220px';
+    const img = p.ready
+      ? el('img', { alt: p.name, loading: 'lazy', decoding: 'async', src: previewSrc(p, 400),
+        srcset: previewWidths(p).map((w) => `${previewSrc(p, w)} ${w}w`).join(', '), sizes, draggable: 'false' })
+      : el('div', { class: 'placeholder', text: p.error ? `Can't read this photo: ${p.error}` : 'Preparing preview…' });
+    const marks = el('div', { class: 'marks' }, p.ready && p.hdr ? el('span', { class: 'badge hdr', text: 'HDR' }) : null);
+    t = el('div', { class: 'tile' + (this.selected.has(id) ? ' selected' : '') + (this.cover === p.name ? ' cover' : ''),
+      tabindex: '0', role: 'checkbox', 'aria-checked': String(this.selected.has(id)), 'aria-label': p.name,
+      dataset: { id, sig } }, img, marks, el('span', { class: 'tick', 'aria-hidden': 'true' }), el('span', { class: 'name', text: p.name }));
+    t.addEventListener('click', (e) => this.click(e, p));
+    t.addEventListener('dblclick', (e) => { e.preventDefault(); Lightbox.open(this.photos, p); });
+    t.addEventListener('keydown', (e) => {
+      if (e.key === ' ') { e.preventDefault(); this.toggle(p, e.shiftKey); }
+      if (e.key === 'Enter') { e.preventDefault(); Lightbox.open(this.photos, p); }
+    });
+    if (this.draggable) this.enableDrag(t, p);
+    this.tiles.set(id, t);
+    return t;
+  }
+
+  click(e, p) {
+    const onTick = e.target.classList.contains('tick');
+    if (!onTick && !this.selected.size && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
+      Lightbox.open(this.photos, p);
+      return;
+    }
+    this.toggle(p, e.shiftKey);
+  }
+
+  toggle(p, range) {
+    const id = this.id(p);
+    if (range && this.anchor) {
+      const ids = this.photos.map((x) => this.id(x));
+      const a = ids.indexOf(this.anchor);
+      const b = ids.indexOf(id);
+      if (a >= 0 && b >= 0) {
+        const [lo, hi] = a < b ? [a, b] : [b, a];
+        for (let i = lo; i <= hi; i++) this.selected.add(ids[i]);
+      }
+    } else if (this.selected.has(id)) {
+      this.selected.delete(id);
+    } else {
+      this.selected.add(id);
+    }
+    this.anchor = id;
+    this.refreshSelection();
+  }
+
+  selectAll(photos) {
+    const all = photos.every((p) => this.selected.has(this.id(p)));
+    for (const p of photos) all ? this.selected.delete(this.id(p)) : this.selected.add(this.id(p));
+    this.refreshSelection();
+  }
+
+  clear() { this.selected.clear(); this.refreshSelection(); }
+
+  refreshSelection() {
+    for (const [id, t] of this.tiles) {
+      const on = this.selected.has(id);
+      t.classList.toggle('selected', on);
+      t.setAttribute('aria-checked', String(on));
+    }
+    this.onChange(this.selectedPhotos());
+  }
+
+  selectedPhotos() { return this.photos.filter((p) => this.selected.has(this.id(p))); }
+
+  enableDrag(t, p) {
+    t.draggable = true;
+    t.addEventListener('dragstart', (e) => {
+      this.dragging = p;
+      t.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', p.name);
+    });
+    t.addEventListener('dragend', () => { t.classList.remove('dragging'); this.dragging = null; this.clearDrop(); });
+    t.addEventListener('dragover', (e) => {
+      if (!this.dragging || this.dragging === p) return;
+      e.preventDefault();
+      const r = t.getBoundingClientRect();
+      const after = e.clientX > r.left + r.width / 2;
+      this.clearDrop();
+      t.classList.add(after ? 'drop-after' : 'drop-before');
+    });
+    t.addEventListener('dragleave', () => t.classList.remove('drop-before', 'drop-after'));
+    t.addEventListener('drop', (e) => {
+      e.preventDefault();
+      const after = t.classList.contains('drop-after');
+      this.clearDrop();
+      const moving = this.selected.has(this.id(this.dragging)) ? this.selectedPhotos() : [this.dragging];
+      const rest = this.photos.filter((x) => !moving.includes(x));
+      let idx = rest.indexOf(p);
+      if (idx < 0) return;
+      if (after) idx += 1;
+      rest.splice(idx, 0, ...moving);
+      this.photos = rest;
+      if (this.onReorder) this.onReorder(rest);
+    });
+  }
+
+  clearDrop() { for (const t of this.tiles.values()) t.classList.remove('drop-before', 'drop-after'); }
+
+  renderInto(container, photos) {
+    fill(container, ...photos.map((p) => this.tile(p)));
+  }
+}
+
+const Lightbox = {
+  open(photos, p) {
+    this.photos = photos.filter((x) => x.ready);
+    this.i = this.photos.indexOf(p);
+    if (this.i < 0) return;
+    this.dialog = $('[data-lightbox]');
+    if (!this.dialog) return;
+    if (!this.wired) {
+      this.wired = true;
+      $('[data-lightbox-close]', this.dialog).addEventListener('click', () => this.dialog.close());
+      this.dialog.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowRight') this.step(1);
+        if (e.key === 'ArrowLeft') this.step(-1);
+      });
+      $('[data-lightbox-img]', this.dialog).addEventListener('click', (e) => {
+        const r = e.currentTarget.getBoundingClientRect();
+        this.step(e.clientX > r.left + r.width / 2 ? 1 : -1);
+      });
+    }
+    this.show();
+    if (!this.dialog.open) this.dialog.showModal();
+  },
+  step(d) {
+    if (!this.photos.length) return;
+    this.i = (this.i + d + this.photos.length) % this.photos.length;
+    this.show();
+  },
+  show() {
+    const p = this.photos[this.i];
+    const img = $('[data-lightbox-img]', this.dialog);
+    const ws = previewWidths(p);
+    img.src = previewSrc(p, ws[ws.length - 1]);
+    img.srcset = ws.map((w) => `${previewSrc(p, w)} ${w}w`).join(', ');
+    img.sizes = '100vw';
+    img.alt = p.name;
+    const x = p.exif || {};
+    const exif = [x.model, x.lens, x.focal_length && Math.round(x.focal_length) + ' mm', x.aperture && 'f/' + x.aperture,
+      x.shutter && (x.shutter < 1 ? '1/' + Math.round(1 / x.shutter) : x.shutter) + ' s', x.iso && 'ISO ' + x.iso].filter(Boolean).join(' · ');
+    fill($('[data-lightbox-info]', this.dialog), 
+      el('span', { text: p.name }), el('span', { text: `${p.w} × ${p.h}` }), el('span', { text: fmtBytes(p.size) }),
+      p.hdr ? el('span', { class: 'badge hdr', text: 'HDR' }) : null, exif ? el('span', { text: exif }) : null,
+      el('span', { text: `${this.i + 1} / ${this.photos.length}` }));
+  },
+};
+
+/* ----- selection bar --------------------------------------------------------------------------------- */
+
+async function galleryOptions(select, exclude = '') {
+  const { galleries } = await api('GET', '/api/galleries');
+  const first = select.options[0];
+  fill(select, first);
+  for (const g of galleries) {
+    if (g.rel === exclude) continue;
+    select.append(el('option', { value: g.rel }, `${g.title} (${g.rel})`));
+  }
+  select.append(el('option', { value: '__new__' }, 'New gallery…'));
+  return galleries;
+}
+
+function selectionBar(grid, { onDone, galleryRel = '', onCover } = {}) {
+  const bar = $('[data-selbar]');
+  const count = $('[data-selcount]');
+  const target = $('[data-move-target]');
+  galleryOptions(target, galleryRel).catch(fail);
+  grid.onChange = (sel) => {
+    bar.hidden = !sel.length;
+    count.textContent = plural(sel.length, 'photo') + ' selected';
+    const cover = $('[data-act="cover"]', bar);
+    if (cover) cover.hidden = sel.length !== 1;
+  };
+  bar.addEventListener('click', async (e) => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (!act) return;
+    const sel = grid.selectedPhotos();
+    const photos = sel.map((p) => ({ area: p.area, rel: p.rel }));
+    try {
+      if (act === 'clear') { grid.clear(); return; }
+      if (act === 'move') {
+        let dest = target.value;
+        if (!dest) { toast('Choose a gallery first.'); target.focus(); return; }
+        if (dest === '__new__') {
+          dest = await NewGallery.open();
+          if (!dest) return;
+        }
+        const r = await api('POST', '/api/photos/move', { photos, to: { gallery: dest } });
+        toast(`Moved ${plural(r.moved.length, 'photo')}` + (r.duplicates.length ? `; ${r.duplicates.length} already there (moved to Trash)` : ''), 'ok');
+      } else if (act === 'inbox') {
+        const r = await api('POST', '/api/photos/move', { photos, to: { inbox: true, label: 'Returned' } });
+        toast(`${plural(r.moved.length, 'photo')} back in the Inbox`, 'ok');
+      } else if (act === 'trash') {
+        if (!(await confirmDialog(`Move ${plural(sel.length, 'photo')} to the Trash? You can restore them from the Inbox page until the Trash is emptied.`, 'Delete', true))) return;
+        await api('POST', '/api/photos/trash', { photos });
+        toast(`${plural(sel.length, 'photo')} moved to the Trash`, 'ok');
+      } else if (act === 'cover') {
+        if (onCover) await onCover(sel[0]);
+        return;
+      }
+      grid.clear();
+      target.value = '';
+      if (onDone) await onDone();
+      galleryOptions(target, galleryRel).catch(() => {});
+    } catch (ex) { fail(ex); }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && grid.selected.size && !document.querySelector('dialog[open]')) grid.clear();
+    if ((e.key === 'a' && (e.metaKey || e.ctrlKey)) && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')) {
+      e.preventDefault();
+      grid.selectAll(grid.photos);
+    }
+  });
+}
+
+const NewGallery = {
+  open(defaults = {}) {
+    const d = $('[data-new-gallery-dialog]') || this.inject();
+    this.wire(d);
+    const form = $('form', d);
+    form.reset();
+    if (defaults.title) form.elements.title.value = defaults.title;
+    $('[data-error]', d).hidden = true;
+    return new Promise((resolve) => {
+      this.resolve = resolve;
+      d.addEventListener('close', () => { if (this.resolve) { this.resolve(null); this.resolve = null; } }, { once: true });
+      d.showModal();
+    });
+  },
+  inject() {
+    // Pages without the dialog in their template (Inbox) get a copy built here.
+    const d = el('dialog', { class: 'modal', 'data-new-gallery-dialog': '' },
+      el('form', { method: 'dialog', class: 'stack', 'data-new-gallery-form': '' },
+        el('h2', { text: 'New gallery' }),
+        el('label', {}, 'Title', el('input', { name: 'title', required: true, maxlength: 120, placeholder: 'Smith Wedding' })),
+        el('label', {}, 'Folder', el('input', { name: 'rel', required: true, maxlength: 200, placeholder: 'clients/Smith Wedding', spellcheck: 'false' }),
+          el('span', { class: 'hint', text: 'Inside the library. Use / for sub-folders.' })),
+        el('fieldset', { class: 'radios' }, el('legend', { text: 'Visibility' }),
+          el('label', {}, el('input', { type: 'radio', name: 'visibility', value: 'private', checked: true }), 'Private: only through shares'),
+          el('label', {}, el('input', { type: 'radio', name: 'visibility', value: 'public' }), 'Public: on the site')),
+        el('div', { class: 'error', 'data-error': '', hidden: true }),
+        el('div', { class: 'row end' }, el('button', { class: 'btn ghost', value: 'cancel', formnovalidate: true }, 'Cancel'),
+          el('button', { class: 'btn primary', value: 'ok' }, 'Create'))));
+    document.body.append(d);
+    this.wire(d);
+    return d;
+  },
+  wire(d) {
+    if (d.dataset.wired) return;
+    d.dataset.wired = '1';
+    const form = $('form', d);
+    let touched = false;
+    form.elements.rel.addEventListener('input', () => { touched = true; });
+    form.elements.title.addEventListener('input', () => { if (!touched) form.elements.rel.value = form.elements.title.value.replace(/[\\/]/g, ' ').trim(); });
+    dialogForm(d, async (fd) => {
+      const r = await api('POST', '/api/galleries', { title: fd.get('title'), rel: fd.get('rel'), visibility: fd.get('visibility') });
+      const resolve = this.resolve;
+      this.resolve = null;
+      if (resolve) resolve(r.rel);
+      return false;
+    });
+  },
+};
+
+/* ----- share dialog (gallery page and shares page) ----------------------------------------------------- */
+
+const ShareDialog = {
+  init(onSaved) {
+    this.dialog = $('[data-share-dialog]');
+    this.linkDialog = $('[data-link-dialog]');
+    if (!this.dialog) return;
+    this.onSaved = onSaved;
+    const form = $('form', this.dialog);
+    form.elements.expires.addEventListener('change', () => { $('[data-expiry-date]', this.dialog).hidden = form.elements.expires.value !== 'date'; });
+    dialogForm(this.dialog, async (fd) => {
+      const data = { title: fd.get('title'), note: fd.get('note'), downloads: fd.get('downloads') };
+      let exp = fd.get('expires');
+      if (exp === 'date') {
+        exp = fd.get('date');
+        if (!exp) throw new Error('Pick a date.');
+      }
+      if (exp) data.expires = exp;
+      if (fd.get('password')) data.password = fd.get('password');
+      let r;
+      if (this.editing) {
+        if (fd.get('remove_password')) data.remove_password = true;
+        r = await api('PATCH', `/api/shares/${encodeURIComponent(this.editing.id)}`, data);
+        toast('Share updated', 'ok');
+      } else {
+        data.gallery = fd.get('gallery');
+        r = await api('POST', '/api/shares', data);
+        this.showLink(r.share, true);
+      }
+      if (r.job) toast('Uploading the share to the bucket…');
+      else if (!this.s3) toast("Saved. S3 isn't set up, so nothing was uploaded yet.");
+      if (this.onSaved) this.onSaved(r.share);
+      return false;
+    });
+    if (this.linkDialog) {
+      $('[data-copy-link]', this.linkDialog).addEventListener('click', async () => {
+        const input = $('[data-link-input]', this.linkDialog);
+        toast((await copyText(input.value, input)) ? 'Link copied' : 'Select the link and copy it', 'ok');
+      });
+    }
+  },
+  async open({ share = null, gallery = '' } = {}) {
+    const form = $('form', this.dialog);
+    form.reset();
+    $('[data-error]', this.dialog).hidden = true;
+    $('[data-expiry-date]', this.dialog).hidden = true;
+    this.editing = share;
+    $('[data-share-heading]', this.dialog).textContent = share ? 'Edit share' : 'Share with a client';
+    $('[data-share-gallery-row]', this.dialog).hidden = !!share || !!gallery;
+    $('[data-remove-password]', this.dialog).hidden = !(share && share.password);
+    form.elements.password.placeholder = share && share.password ? 'Leave empty to keep the current one' : 'Link alone opens it';
+    const select = $('[data-share-gallery]', this.dialog);
+    if (!share) {
+      const { galleries } = await api('GET', '/api/galleries');
+      fill(select, ...galleries.map((g) => el('option', { value: g.rel }, `${g.title} (${g.rel})`)));
+      if (gallery) select.value = gallery;
+      if (!galleries.length) { toast('Make a gallery first.', 'error'); return; }
+    } else {
+      form.elements.title.value = share.title;
+      form.elements.note.value = share.note;
+      form.elements.downloads.value = share.downloads;
+      form.elements.expires.value = '';
+      form.elements.expires.options[0].textContent = 'Keep: ' + (share.expires ? fmtDate(share.expires) : 'never');
+    }
+    if (!share) form.elements.expires.options[0].textContent = 'Site default';
+    this.dialog.showModal();
+  },
+  showLink(share, fresh = false) {
+    if (!this.linkDialog) return;
+    $('[data-link-input]', this.linkDialog).value = share.url;
+    $('[data-link-pw]', this.linkDialog).hidden = !share.password;
+    $('[data-link-note]', this.linkDialog).textContent = (fresh ? 'Created. ' : '') +
+      (share.full_url ? '' : 'Set base_url in site.yaml to get a full https:// link. ') +
+      'You can show this link again from the Shares page.';
+    this.linkDialog.showModal();
+    $('[data-link-input]', this.linkDialog).select();
+  },
+};
+
+function shareCard(sh, { onChange, showGallery = true } = {}) {
+  const ended = sh.status !== 'active';
+  const facts = [
+    showGallery ? el('span', {}, 'Gallery: ', el('a', { href: '/gallery?rel=' + encodeURIComponent(sh.gallery), text: sh.gallery })) : null,
+    el('span', { text: sh.status === 'revoked' ? `Revoked ${fmtDate(sh.revoked)}` : (sh.expires ? `${sh.status === 'expired' ? 'Expired' : 'Expires'} ${fmtDate(sh.expires)}` : 'Never expires') }),
+    el('span', { text: sh.password ? 'Password' : 'Link only' }),
+    el('span', { text: { default: 'Downloads: default', yes: 'Downloads allowed', no: 'No downloads' }[sh.downloads] }),
+    el('span', { text: 'Created ' + fmtDate(sh.created) }),
+  ];
+  const actions = ended ? [] : [
+    el('button', { class: 'btn small', type: 'button', onclick: async (e) => {
+      toast((await copyText(sh.url)) ? 'Link copied' : 'Use "Show link" to copy it', 'ok');
+      e.target.blur();
+    } }, 'Copy link'),
+    el('button', { class: 'btn small ghost', type: 'button', onclick: () => ShareDialog.showLink(sh) }, 'Show link'),
+    el('button', { class: 'btn small ghost', type: 'button', onclick: () => ShareDialog.open({ share: sh }) }, 'Edit'),
+    el('button', { class: 'btn small danger', type: 'button', onclick: async () => {
+      if (!(await confirmDialog(`Revoke "${sh.title || sh.gallery}"? Its files are deleted from the bucket and the link stops working. This can't be undone.`, 'Revoke', true))) return;
+      try {
+        const r = await api('POST', `/api/shares/${encodeURIComponent(sh.id)}/revoke`, {});
+        toast(r.job ? 'Revoked. Removing its files from the bucket…' : 'Revoked. Publish to remove its files.', 'ok');
+        if (onChange) onChange();
+      } catch (ex) { fail(ex); }
+    } }, 'Revoke'),
+  ];
+  return el('div', { class: 'card share' + (ended ? ' ended' : '') },
+    el('div', { class: 'top' }, el('span', { class: 'title', text: sh.title || sh.gallery }),
+      el('span', { class: 'badge ' + sh.status, text: sh.status })),
+    sh.note ? el('div', { class: 'muted', text: sh.note }) : null,
+    el('div', { class: 'facts' }, facts),
+    actions.length ? el('div', { class: 'actions' }, actions) : null);
+}
+
+/* ----- pages ----------------------------------------------------------------------------------------------- */
+
+const Pages = {};
+
+Pages.inbox = () => {
+  const grid = new PhotoGrid();
+  const batchesBox = $('[data-batches]');
+  let data = null;
+  let pollTimer = null;
+
+  async function load() {
+    try {
+      data = await api('GET', '/api/inbox');
+    } catch (e) { fail(e); return; }
+    renderIngest(data.ingest);
+    renderTrash(data.trash);
+    const all = data.batches.flatMap((b) => b.photos);
+    grid.set(all);
+    if (!data.batches.length) {
+      fill(batchesBox, el('div', { class: 'empty' }, 'The Inbox is empty. Upload photos or drop them in the ingest folder.'));
+    } else {
+      fill(batchesBox, ...data.batches.map((b) => {
+        const g = el('div', { class: 'grid' });
+        grid.renderInto(g, b.photos);
+        const bytes = b.photos.reduce((n, p) => n + p.size, 0);
+        return el('section', { class: 'batch' },
+          el('div', { class: 'batch-head' }, el('h2', { text: b.name || 'Loose in the Inbox folder' }),
+            el('span', { class: 'muted', text: `${plural(b.photos.length, 'photo')} · ${fmtBytes(bytes)}` }),
+            el('button', { class: 'btn ghost small', type: 'button', onclick: () => grid.selectAll(b.photos) }, 'Select all')),
+          g);
+      }));
+    }
+    grid.refreshSelection();
+    clearTimeout(pollTimer);
+    if (all.some((p) => !p.ready && !p.error)) pollTimer = setTimeout(load, 2500);
+  }
+
+  function renderIngest(ing) {
+    const box = $('[data-ingest]');
+    if (!ing.configured) {
+      fill(box, el('span', { class: 'grow muted', text: 'No ingest folder. Set INGEST_DIR on the container to have new JPEGs dropped there brought in automatically.' }));
+      return;
+    }
+    const last = ing.last || {};
+    const parts = [`${ing.mode === 'copy' ? 'Copies' : 'Moves'} new JPEGs from `, el('code', { text: ing.folder })];
+    const info = ing.error ? el('span', { class: 'error', text: ing.error })
+      : el('span', { class: 'muted', text: !ing.enabled ? 'Paused (Settings)' : `Checked ${fmtAgo(ing.last_run)}` +
+        (last.added ? ` · ${last.added} added` : '') + (last.duplicates ? ` · ${last.duplicates} already in the library` : '') +
+        (last.waiting ? ` · ${last.waiting} still arriving` : '') + (last.skipped ? ` · ${last.skipped} non-JPEG files left there` : '') });
+    fill(box, el('span', { class: 'grow' }, ...parts), info,
+      el('button', { class: 'btn small', type: 'button', disabled: !ing.enabled, onclick: async () => {
+        try { await api('POST', '/api/ingest/run', {}); toast('Checking the ingest folder…'); setTimeout(load, 2500); } catch (e) { fail(e); }
+      } }, 'Check now'));
+  }
+
+  function renderTrash(t) {
+    const box = $('[data-trash]');
+    box.hidden = !t.photos;
+    if (!t.photos) return;
+    fill(box, el('span', { class: 'grow', text: `Trash: ${plural(t.photos, 'photo')} (${fmtBytes(t.bytes)})` }),
+      el('button', { class: 'btn small', type: 'button', onclick: async () => {
+        try { const r = await api('POST', '/api/trash/restore', {}); toast(`${plural(r.moved.length, 'photo')} restored to the Inbox`, 'ok'); load(); } catch (e) { fail(e); }
+      } }, 'Restore all to Inbox'),
+      el('button', { class: 'btn small danger', type: 'button', onclick: async () => {
+        if (!(await confirmDialog(`Permanently delete ${plural(t.photos, 'photo')} in the Trash? This can't be undone.`, 'Empty Trash', true))) return;
+        try { await api('POST', '/api/trash/empty', {}); toast('Trash emptied', 'ok'); load(); } catch (e) { fail(e); }
+      } }, 'Empty Trash'));
+  }
+
+  selectionBar(grid, { onDone: load });
+  Uploader.init({ onBatchDone: load, maxMb: () => (data ? data.max_upload_mb : 2048) });
+  load();
+};
+
+const Uploader = {
+  init({ onBatchDone, maxMb }) {
+    this.onBatchDone = onBatchDone;
+    this.maxMb = maxMb;
+    this.box = $('[data-uploads]');
+    const input = $('#file-input');
+    input.addEventListener('change', () => { this.add([...input.files]); input.value = ''; });
+    const zone = $('[data-dropzone]');
+    let depth = 0;
+    window.addEventListener('dragenter', (e) => { if (e.dataTransfer?.types?.includes('Files')) { depth++; zone.hidden = false; } });
+    window.addEventListener('dragleave', () => { depth = Math.max(0, depth - 1); if (!depth) zone.hidden = true; });
+    window.addEventListener('dragover', (e) => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); });
+    window.addEventListener('drop', (e) => {
+      if (!e.dataTransfer?.files?.length) return;
+      e.preventDefault();
+      depth = 0;
+      zone.hidden = true;
+      this.add([...e.dataTransfer.files]);
+    });
+    window.addEventListener('beforeunload', (e) => { if (this.busy) { e.preventDefault(); e.returnValue = ''; } });
+  },
+  async add(files) {
+    const jpegs = files.filter((f) => /\.jpe?g$/i.test(f.name));
+    const skipped = files.length - jpegs.length;
+    if (skipped) toast(`${plural(skipped, 'file')} skipped: only JPEGs can be imported for now.`, 'error');
+    if (!jpegs.length) return;
+    const limit = this.maxMb() * 1024 * 1024;
+    const tooBig = jpegs.filter((f) => f.size > limit);
+    if (tooBig.length) toast(`${plural(tooBig.length, 'file')} over the ${this.maxMb()} MB limit skipped.`, 'error');
+    const todo = jpegs.filter((f) => f.size <= limit);
+    if (!todo.length) return;
+    let batch;
+    try { batch = (await api('POST', '/api/inbox/batches', { label: 'Upload' })).batch; } catch (e) { fail(e); return; }
+    this.busy = true;
+    this.box.hidden = false;
+    const rows = todo.map((f) => {
+      const bar = el('i');
+      const state = el('span', { class: 'state muted', text: 'Waiting' });
+      const row = el('div', { class: 'upload-row' }, el('span', { class: 'name', text: f.name }), el('div', { class: 'bar' }, bar), state);
+      this.box.append(row);
+      return { f, bar, state, row };
+    });
+    const results = { added: 0, duplicate: 0, failed: 0 };
+    let next = 0;
+    const worker = async () => {
+      while (next < rows.length) {
+        const r = rows[next++];
+        try {
+          const res = await this.send(r, batch);
+          results[res.status] = (results[res.status] || 0) + 1;
+          r.state.textContent = res.status === 'duplicate' ? `Already in ${res.existing}` : 'Done';
+          r.bar.style.width = '100%';
+          setTimeout(() => r.row.remove(), res.status === 'duplicate' ? 8000 : 1500);
+        } catch (e) {
+          results.failed++;
+          r.state.textContent = e.message;
+          r.state.className = 'state error';
+        }
+      }
+    };
+    await Promise.all([worker(), worker()]);  // two at a time: keeps the pipe full without starving the NAS
+    this.busy = false;
+    toast(`Uploaded ${plural(results.added, 'photo')}` + (results.duplicate ? `, ${results.duplicate} already in the library` : '') +
+      (results.failed ? `, ${results.failed} failed` : ''), results.failed ? 'error' : 'ok');
+    setTimeout(() => { if (!this.box.children.length) this.box.hidden = true; }, 9000);
+    if (this.onBatchDone) this.onBatchDone();
+  },
+  send(r, batch) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      const q = new URLSearchParams({ name: r.f.name });
+      if (batch) q.set('batch', batch);
+      xhr.open('PUT', '/api/upload?' + q.toString());
+      xhr.setRequestHeader('X-CSRF-Token', CSRF);
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) {
+          r.bar.style.width = (100 * e.loaded / e.total).toFixed(1) + '%';
+          r.state.textContent = `${fmtBytes(e.loaded)} / ${fmtBytes(e.total)}`;
+        }
+      };
+      xhr.onload = () => {
+        let body = {};
+        try { body = JSON.parse(xhr.responseText); } catch (e) { /* not JSON */ }
+        if (xhr.status >= 200 && xhr.status < 300) resolve(body);
+        else reject(new Error(body.error || `Upload failed (${xhr.status})`));
+      };
+      xhr.onerror = () => reject(new Error('Connection lost'));
+      r.state.textContent = 'Uploading';
+      xhr.send(r.f);
+    });
+  },
+};
+
+Pages.galleries = () => {
+  const box = $('[data-galleries]');
+  const d = $('[data-new-gallery-dialog]');
+  NewGallery.wire(d);
+  $('[data-new-gallery]').addEventListener('click', async () => {
+    const rel = await NewGallery.open();
+    if (rel) location.href = '/gallery?rel=' + encodeURIComponent(rel);
+  });
+  api('GET', '/api/galleries').then(({ galleries }) => {
+    if (!galleries.length) {
+      fill(box, el('div', { class: 'empty' }, 'No galleries yet. Make one, then move photos into it from the Inbox.'));
+      return;
+    }
+    fill(box, ...galleries.map((g) => el('a', { class: 'gcard', href: '/gallery?rel=' + encodeURIComponent(g.rel) },
+      el('div', { class: 'cover' }, g.cover && g.cover.ready
+        ? el('img', { src: previewSrc(g.cover, 400), srcset: previewWidths(g.cover).filter((w) => w <= 1200).map((w) => `${previewSrc(g.cover, w)} ${w}w`).join(', '), sizes: '300px', alt: '', loading: 'lazy' })
+        : el('span', { text: g.photos ? 'Preparing…' : 'Empty' })),
+      el('div', { class: 'meta' }, el('span', { class: 'title', text: g.title }),
+        el('span', { class: 'sub' }, el('span', { class: 'badge ' + g.visibility, text: g.visibility }), plural(g.photos, 'photo'),
+          g.shares ? el('span', { text: plural(g.shares, 'share') }) : null),
+        el('span', { class: 'sub mono', text: g.rel })))));
+  }).catch((e) => fill(box, el('div', { class: 'notice error', text: e.message })));
+};
+
+Pages.gallery = () => {
+  let rel = document.body.dataset.rel;
+  const form = $('[data-settings-form]');
+  let current = null;
+  const grid = new PhotoGrid({ draggable: true, onReorder: async (photos) => {
+    grid.renderInto($('[data-grid]'), photos);
+    try {
+      const r = await api('POST', '/api/gallery/order?rel=' + encodeURIComponent(rel), { names: photos.map((p) => p.name) });
+      form.elements.sort.value = r.settings.sort;
+      $('[data-order-hint]').textContent = 'Manual order saved.';
+    } catch (e) { fail(e); load(); }
+  } });
+
+  async function load() {
+    let g;
+    try { g = await api('GET', '/api/gallery?rel=' + encodeURIComponent(rel)); } catch (e) {
+      fill($('[data-grid]'), el('div', { class: 'notice error', text: e.message }));
+      return;
+    }
+    current = g;
+    document.title = `${g.title} · I-Mage admin`;
+    $('[data-title]').textContent = g.title;
+    $('[data-crumb]').textContent = g.rel;
+    const pub = $('[data-public-link]');
+    pub.hidden = !g.public_url;
+    if (g.public_url) pub.href = g.public_url;
+    if (!form.dataset.dirty) {
+      const fe = form.elements;
+      fe.title.value = g.settings.title;
+      fe.description.value = g.settings.description;
+      fe.sort.value = g.settings.sort;
+      fe.downloads.value = g.settings.downloads;
+      for (const r of fe.visibility) r.checked = r.value === g.settings.visibility;
+    }
+    $('[data-rename-form]').elements.to.value = g.rel;
+    grid.cover = g.cover;
+    grid.set(g.photos);
+    $('[data-photo-count]').textContent = plural(g.photos.length, 'photo');
+    $('[data-order-hint]').textContent = g.photos.length > 1 ? 'Drag photos to reorder them.' : '';
+    if (!g.photos.length) fill($('[data-grid]'), el('div', { class: 'empty' }, 'No photos yet. Move some here from the Inbox.'));
+    else grid.renderInto($('[data-grid]'), g.photos);
+    grid.refreshSelection();
+    renderShares(g.shares);
+    if (g.photos.some((p) => !p.ready && !p.error)) setTimeout(load, 2500);
+  }
+
+  function renderShares(shares) {
+    const box = $('[data-gallery-shares]');
+    const active = shares.filter((s) => s.status === 'active');
+    fill(box, el('h2', { text: 'Shares' }),
+      active.length ? el('div', { class: 'list' }, active.map((s) => shareCard(s, { onChange: load, showGallery: false })))
+        : el('p', { class: 'muted', text: 'No active shares. "Share with a client" makes a private, encrypted link.' }),
+      shares.length > active.length ? el('a', { href: '/shares', class: 'hint', text: `${shares.length - active.length} ended (see Shares)` }) : null);
+  }
+
+  form.addEventListener('input', () => { form.dataset.dirty = '1'; });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(form);
+    try {
+      await api('PATCH', '/api/gallery?rel=' + encodeURIComponent(rel), { settings: {
+        title: fd.get('title'), description: fd.get('description'), visibility: fd.get('visibility'),
+        sort: fd.get('sort'), downloads: fd.get('downloads') } });
+      delete form.dataset.dirty;
+      const s = $('[data-saved]');
+      s.hidden = false;
+      setTimeout(() => { s.hidden = true; }, 2500);
+      load();
+    } catch (ex) { fail(ex); }
+  });
+  $('[data-rename-form]').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const to = e.target.elements.to.value.trim();
+    if (!to || to === rel) return;
+    try {
+      const r = await api('POST', '/api/gallery/rename?rel=' + encodeURIComponent(rel), { to });
+      location.href = '/gallery?rel=' + encodeURIComponent(r.rel);
+    } catch (ex) { fail(ex); }
+  });
+  $('[data-delete-gallery]').addEventListener('click', async () => {
+    if (!(await confirmDialog(`Remove "${current ? current.title : rel}"? Its ${current ? plural(current.photos.length, 'photo') : 'photos'} go back to the Inbox; nothing is deleted.`, 'Remove', true))) return;
+    try {
+      await api('DELETE', '/api/gallery?rel=' + encodeURIComponent(rel), {});
+      location.href = '/galleries';
+    } catch (ex) { fail(ex); }
+  });
+  ShareDialog.init(() => load());
+  api('GET', '/api/shares').then((r) => { ShareDialog.s3 = r.s3; }).catch(() => {});
+  $('[data-share]').addEventListener('click', () => ShareDialog.open({ gallery: rel }).catch(fail));
+  selectionBar(grid, { onDone: load, galleryRel: rel, onCover: async (p) => {
+    await api('PATCH', '/api/gallery?rel=' + encodeURIComponent(rel), { settings: { cover: p.name } });
+    toast('Cover set', 'ok');
+    grid.clear();
+    load();
+  } });
+  load();
+};
+
+Pages.shares = () => {
+  const box = $('[data-shares]');
+  const showEnded = $('[data-show-ended]');
+  async function load() {
+    let r;
+    try { r = await api('GET', '/api/shares'); } catch (e) { fill(box, el('div', { class: 'notice error', text: e.message })); return; }
+    ShareDialog.s3 = r.s3;
+    const note = $('[data-s3-note]');
+    note.hidden = r.s3 && r.base_url;
+    note.textContent = !r.s3 ? "S3 isn't set up for the admin, so shares are saved but not uploaded. Set S3_ENDPOINT, S3_BUCKET, S3_KEY and S3_SECRET."
+      : 'Set base_url in site.yaml so share links start with your https:// address.';
+    const list = r.shares.filter((s) => showEnded.checked || s.status === 'active');
+    if (!list.length) fill(box, el('div', { class: 'empty' }, r.shares.length ? 'No active shares.' : 'No shares yet.'));
+    else fill(box, ...list.map((s) => shareCard(s, { onChange: load })));
+  }
+  showEnded.addEventListener('change', load);
+  ShareDialog.init(load);
+  $('[data-share]').addEventListener('click', () => ShareDialog.open().catch(fail));
+  load();
+};
+
+Pages.publish = () => {
+  let watching = null;
+  let timer = null;
+
+  async function load() {
+    let r;
+    try { r = await api('GET', '/api/jobs'); } catch (e) { fail(e); return; }
+    const state = $('[data-publish-state]');
+    $$('[data-publish]').forEach((b) => { b.disabled = !r.s3; });
+    if (!r.s3) {
+      state.className = 'notice warn';
+      state.textContent = `Publishing needs ${r.missing.join(', ')} in the admin's environment.`;
+    } else if (r.state.unpublished) {
+      state.className = 'notice warn';
+      state.textContent = `There are changes since the last publish (${fmtAgo(r.state.published_at)}).`;
+    } else {
+      state.className = 'notice ok';
+      state.textContent = r.state.published_at ? `Everything is published (last publish ${fmtAgo(r.state.published_at)}).` : 'Nothing published from the admin yet.';
+    }
+    const running = r.jobs.find((j) => j.state === 'running' || j.state === 'queued');
+    if (running && !watching) watching = running.id;
+    const hist = $('[data-history]');
+    fill(hist, ...(r.jobs.length ? r.jobs.map((j) => el('div', { class: 'job', onclick: () => { watching = j.id; showJob(); } },
+      el('span', { class: 'badge ' + j.state, text: j.state }),
+      el('span', {}, el('strong', { text: j.title }), ' ', el('span', { class: 'summary', text: j.summary || j.phase })),
+      el('span', { class: 'muted', text: fmtAgo(j.finished || j.started || j.created) }))) : [el('p', { class: 'muted', text: 'No jobs yet.' })]));
+    showJob();
+  }
+
+  async function showJob() {
+    clearTimeout(timer);
+    const box = $('[data-current]');
+    if (!watching) { box.hidden = true; return; }
+    let job;
+    try { job = (await api('GET', `/api/jobs/${watching}?log=300`)).job; } catch (e) { box.hidden = true; return; }
+    box.hidden = false;
+    const active = job.state === 'running' || job.state === 'queued';
+    const pct = job.total ? Math.round(100 * job.done / job.total) : (job.state === 'done' ? 100 : 0);
+    const log = el('pre', { class: 'log', text: (job.log || []).join('\n') || '(no output yet)' });
+    fill(box, 
+      el('div', { class: 'row' }, el('h2', { text: job.title }), el('span', { class: 'badge ' + job.state, text: job.state }),
+        active ? el('button', { class: 'btn small danger push-right', type: 'button', onclick: async () => {
+          try { await api('POST', `/api/jobs/${job.id}/cancel`, {}); load(); } catch (e) { fail(e); }
+        } }, 'Cancel') : null),
+      el('div', { class: 'muted', text: active ? `${job.phase}${job.total ? ` · ${job.done} of ${job.total}` : ''}` : (job.summary || job.phase) }),
+      active ? el('div', { class: 'bar big' }, progressFill(pct)) : null,
+      log);
+    log.scrollTop = log.scrollHeight;
+    if (active) timer = setTimeout(showJob, 1000);
+    else if (box.dataset.last === 'active') { box.dataset.last = ''; load(); }
+    if (active) box.dataset.last = 'active';
+  }
+
+  $$('[data-publish]').forEach((b) => b.addEventListener('click', async () => {
+    try {
+      const r = await api('POST', '/api/publish', { dry_run: b.dataset.publish === 'dry' });
+      watching = r.job.id;
+      load();
+    } catch (e) { fail(e); }
+  }));
+  load();
+};
+
+Pages.settings = () => {
+  async function load() {
+    let r;
+    try { r = await api('GET', '/api/settings'); } catch (e) { fail(e); return; }
+    const box = $('[data-sections]');
+    fill(box, ...r.schema.filter((s) => s.source === 'admin').map((s) => el('section', { class: 'card stack', id: s.id },
+      el('h2', { text: s.title }), s.help ? el('p', { class: 'muted', text: s.help }) : null,
+      ...s.fields.map((f) => field(f, r.values[f.key])))));
+    $('[data-site-file]').textContent = r.site_file;
+    const site = $('[data-site]');
+    if (r.site_error) fill(site, el('div', { class: 'notice error', text: r.site_error }));
+    else {
+      const st = r.site;
+      fill(site, kv([['Title', st.title], ['Address (base_url)', st.base_url || '(not set)'], ['Theme', st.theme],
+        ['Fonts', st.fonts.join(', ') || '(system)'], ['Loading screen', !st.loading.enabled ? 'off' : (st.loading.text ? `on: "${st.loading.text}"${st.loading.subtext ? ' / ' + st.loading.subtext : ''}` : 'on')],
+        ['Camera details', st.show_exif ? 'shown' : 'hidden'], ['Footer', st.footer || '(none)'],
+        ['Share defaults', `${st.shares.expires_days ? st.shares.expires_days + ' days' : 'never expire'}, downloads ${st.shares.downloads ? 'allowed' : 'off'}`]]));
+    }
+    const p = r.paths;
+    fill($('[data-paths]'), kv([['Library', p.library], ['Inbox', p.inbox], ['Trash', p.trash], ['Ingest folder', p.ingest || '(off)'],
+      ['App data', p.data], ['Config', p.config], ['Bucket', r.s3.enabled ? `${r.s3.endpoint} / ${r.s3.bucket}${r.s3.prefix ? '/' + r.s3.prefix : ''}` : '(S3 not configured)']]));
+  }
+
+  function kv(rows) {
+    return el('dl', { class: 'kv' }, rows.flatMap(([k, v]) => [el('dt', { text: k }), el('dd', { text: v })]));
+  }
+
+  function field(f, value) {
+    const save = async (v) => {
+      try { await api('PATCH', '/api/settings', { values: { [f.key]: v } }); toast('Saved', 'ok'); } catch (e) { fail(e); load(); }
+    };
+    if (f.kind === 'bool') {
+      const input = el('input', { type: 'checkbox', checked: !!value, onchange: (e) => save(e.target.checked) });
+      return el('label', { class: 'check' }, input, f.label, f.help ? el('span', { class: 'hint', text: ' ' + f.help }) : null);
+    }
+    let input;
+    if (f.kind === 'choice') {
+      input = el('select', { onchange: (e) => save(e.target.value) }, f.choices.map(([v, label]) => el('option', { value: v, selected: v === value }, label)));
+    } else if (f.kind === 'int') {
+      input = el('input', { type: 'number', min: f.min, max: f.max, value, onchange: (e) => save(Number(e.target.value)) });
+    } else {
+      input = el('input', { value: value || '', onchange: (e) => save(e.target.value) });
+    }
+    return el('label', {}, f.label, input, f.help ? el('span', { class: 'hint', text: f.help }) : null);
+  }
+
+  async function users() {
+    try {
+      const r = await api('GET', '/api/users');
+      fill($('[data-users]'), ...r.users.map((u) => el('div', { class: 'user-row' },
+        el('span', { class: 'name', text: u.name + (u.me ? ' (you)' : '') }), el('span', { class: 'badge', text: u.role }),
+        u.me ? null : el('button', { class: 'btn small danger', type: 'button', onclick: async () => {
+          if (!(await confirmDialog(`Remove the account ${u.name}?`, 'Remove', true))) return;
+          try { await api('DELETE', '/api/users/' + encodeURIComponent(u.name), {}); users(); } catch (e) { fail(e); }
+        } }, 'Remove'))));
+    } catch (e) { fail(e); }
+  }
+  $('[data-add-user]').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      await api('POST', '/api/users', { name: f.elements.name.value, password: f.elements.password.value });
+      toast('Account added', 'ok');
+      f.reset();
+      users();
+    } catch (ex) { fail(ex); }
+  });
+  load();
+  users();
+};
+
+document.addEventListener('DOMContentLoaded', () => {
+  const page = document.body.dataset.page;
+  if (page && Pages[page]) Pages[page]();
+  if ($('.topbar')) Status.poll();
+});

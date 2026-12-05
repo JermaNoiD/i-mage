@@ -18,6 +18,7 @@ import math
 import os
 import shutil
 import tempfile
+import threading
 from dataclasses import dataclass
 
 from PIL import ExifTags, Image
@@ -180,18 +181,63 @@ def _render_tiles(dec: Decoded, levels: list[dict], s: Settings, root: str, prog
 
 
 class RenditionStore:
-    """Renditions on local disk, one folder per photo content: <data>/renditions/<key>/."""
+    """Renditions on local disk, one folder per photo content: <data>/<subdir>/<key>/.
 
-    def __init__(self, data_dir: str, settings: Settings):
-        self.root = os.path.join(data_dir, 'renditions')
+    The admin keeps its small previews in a second store (subdir='previews', its own key cache), so the
+    two never fight over one folder with different settings."""
+
+    def __init__(self, data_dir: str, settings: Settings, subdir: str = 'renditions', keys_file: str = 'photo-keys.json'):
+        self.root = os.path.join(data_dir, subdir)
         self.settings = settings
         os.makedirs(self.root, exist_ok=True)
-        self._keys_path = os.path.join(data_dir, 'photo-keys.json')
+        self._keys_path = os.path.join(data_dir, keys_file)
         self._keys: dict | None = None
+        self._lock = threading.Lock()
 
     def key_for(self, path: str) -> str:
         """Content key of a photo, cached by (size, mtime) so builds don't re-read 100 MB files.
-        Call from one process only (the cache file is not shared between workers)."""
+        Thread-safe; call from one process only (the cache file is not shared between workers)."""
+        with self._lock:
+            return self._key_for(path)
+
+    def known_keys(self) -> dict:
+        """{content key: path} for cached photos whose file still exists."""
+        with self._lock:
+            self._key_for(None)
+            items = list((self._keys or {}).items())
+        return {e['key']: p for p, e in items if os.path.exists(p)}
+
+    def remember(self, path: str, key: str) -> None:
+        """Record a key computed elsewhere (e.g. while the file was being received)."""
+        with self._lock:
+            self._key_for(None)
+            st = os.stat(path)
+            assert self._keys is not None
+            self._keys[os.path.abspath(path)] = {'sig': f'{st.st_size}:{st.st_mtime_ns}', 'key': key}
+            self._save_keys()
+
+    def moved(self, old: str, new: str) -> None:
+        """A photo was renamed/moved (same bytes, same mtime): carry its cached key over instead of re-hashing."""
+        with self._lock:
+            self._key_for(None)
+            entry = (self._keys or {}).pop(os.path.abspath(old), None)
+            if entry is not None and self._keys is not None:
+                self._keys[os.path.abspath(new)] = entry
+                self._save_keys()
+
+    def forget(self, path: str) -> None:
+        with self._lock:
+            self._key_for(None)
+            if self._keys is not None and self._keys.pop(os.path.abspath(path), None) is not None:
+                self._save_keys()
+
+    def _save_keys(self) -> None:
+        tmp = f'{self._keys_path}.tmp'
+        with open(tmp, 'w') as f:
+            json.dump(self._keys, f)
+        os.replace(tmp, self._keys_path)
+
+    def _key_for(self, path: str | None) -> str:
         keys = self._keys
         if keys is None:
             try:
@@ -200,6 +246,8 @@ class RenditionStore:
             except (OSError, ValueError):
                 keys = {}
             self._keys = keys
+        if path is None:
+            return ''
         st = os.stat(path)
         sig = f'{st.st_size}:{st.st_mtime_ns}'
         entry = keys.get(os.path.abspath(path))
@@ -207,10 +255,7 @@ class RenditionStore:
             return entry['key']
         key = content_key(path)
         keys[os.path.abspath(path)] = {'sig': sig, 'key': key}
-        tmp = f'{self._keys_path}.tmp'
-        with open(tmp, 'w') as f:
-            json.dump(keys, f)
-        os.replace(tmp, self._keys_path)
+        self._save_keys()
         return key
 
     def folder(self, key: str) -> str:

@@ -8,6 +8,8 @@
   publish              render what's missing, then sync the public site to the S3 bucket
   setup-bucket         create the bucket and allow anonymous reads of the site (never listing)
   share create|list|link|update|revoke   encrypted client shares (see shares.py)
+  admin                the web admin (LAN only): upload, Inbox, galleries, shares, publishing
+  user list|add|reset-password|remove   admin accounts (e.g. a forgotten password)
 """
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
 from . import __version__
+from .auth import AuthError, UserStore, normalize_name
 from .config import Config, ConfigError
 from .gainmap import GainMapError, parse
 from .library import Library, LibraryError
@@ -195,7 +198,7 @@ def _publish(cfg: Config, args, site: bool = True) -> int:
 
 
 def cmd_publish(cfg: Config, args) -> int:
-    return _publish(cfg, args)
+    return _publish(cfg, args, site=not getattr(args, 'shares_only', False))
 
 
 def cmd_setup_bucket(cfg: Config, args) -> int:
@@ -294,6 +297,45 @@ def cmd_share(cfg: Config, args) -> int:
     raise ShareError(f'unknown share command {args.share_cmd}')
 
 
+def _new_password(prompt: str = 'New password: ') -> str:
+    pw = os.getenv('ADMIN_PASSWORD')
+    if pw is None:
+        if not sys.stdin.isatty():
+            raise AuthError('needs a terminal (docker exec -it / docker run -it) or ADMIN_PASSWORD in the environment')
+        pw = getpass.getpass(prompt)
+        if getpass.getpass('Again: ') != pw:
+            raise AuthError('the passwords did not match')
+    return pw
+
+
+def cmd_user(cfg: Config, args) -> int:
+    users = UserStore(cfg.data_dir)
+    if args.user_cmd == 'list':
+        for u in users.all():
+            print(f'{u.name:24} {u.role}')
+        if not users.has_users():
+            print('No accounts yet: open the admin to set it up (the setup code is in its log).')
+        return 0
+    if args.user_cmd == 'add':
+        users.add(args.name, _new_password(), 'admin')
+        print(f'Added {normalize_name(args.name)}')
+        return 0
+    if args.user_cmd == 'reset-password':
+        users.set_password(normalize_name(args.name), _new_password())
+        print(f'Password changed for {normalize_name(args.name)}; their other sessions are signed out')
+        return 0
+    if args.user_cmd == 'remove':
+        users.remove(normalize_name(args.name))
+        print(f'Removed {normalize_name(args.name)}')
+        return 0
+    raise AuthError(f'unknown user command {args.user_cmd}')
+
+
+def cmd_admin(cfg: Config, args) -> int:
+    from .admin.server import run
+    return run(cfg)
+
+
 class _SiteHandler(http.server.SimpleHTTPRequestHandler):
     def end_headers(self):
         self.send_header('Cache-Control', 'no-cache')
@@ -339,6 +381,8 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument('--no-prune', action='store_true', help='keep files the site no longer contains')
         p.add_argument('--adopt', action='store_true', help='take over a target without the I-Mage marker')
         p.add_argument('--workers', type=int, default=0, help='render workers')
+        if name == 'publish':
+            p.add_argument('--shares-only', action='store_true', help='only the encrypted shares, not the site')
     p = sub.add_parser('serve', help='preview a built site')
     p.add_argument('--dir')
     p.add_argument('--port', type=int, default=8080)
@@ -371,14 +415,23 @@ def main(argv: list[str] | None = None) -> int:
     p = sh.add_parser('revoke', help='stop a share now (its files are deleted on publish)')
     p.add_argument('id')
     p.add_argument('--no-publish', action='store_true')
+    sub.add_parser('admin', help='run the web admin (port ADMIN_PORT, default 8090)')
+    us = sub.add_parser('user', help='admin accounts').add_subparsers(dest='user_cmd', required=True)
+    us.add_parser('list', help='list accounts')
+    for name, help_text in (('add', 'add an account (password prompted, or ADMIN_PASSWORD)'),
+                            ('reset-password', 'set a new password (signs out their sessions)'),
+                            ('remove', 'delete an account')):
+        p = us.add_parser(name, help=help_text)
+        p.add_argument('name')
     args = parser.parse_args(argv)
     commands = {'scan': cmd_scan, 'inspect': cmd_inspect, 'render': cmd_render, 'build': cmd_build,
-                'publish': cmd_publish, 'serve': cmd_serve, 'setup-bucket': cmd_setup_bucket, 'share': cmd_share}
+                'publish': cmd_publish, 'serve': cmd_serve, 'setup-bucket': cmd_setup_bucket, 'share': cmd_share,
+                'admin': cmd_admin, 'user': cmd_user}
     try:
         cfg = Config.from_env()
         log.debug('config: %s', cfg.describe())
         return commands[args.command](cfg, args)
-    except (ConfigError, LibraryError, PublishError) as e:
+    except (ConfigError, LibraryError, PublishError, AuthError) as e:
         print(f'error: {e}', file=sys.stderr)
         return 2
 

@@ -1,0 +1,17 @@
+{% extends '_auth.html' %}
+{% block title %}First-time setup{% endblock %}
+{% block content %}
+<form class="card auth-card" method="post" autocomplete="off">
+  <h1 class="brand-big">I-Mage</h1>
+  <p><strong>Welcome.</strong> Create the admin account.</p>
+  <p class="muted">To prove this is your server, enter the setup code from the admin's log
+    (<code>docker logs &lt;container&gt;</code>). It is also in <code>{{ code_file }}</code>.</p>
+  {% if error %}<div class="notice error" role="alert">{{ error }}</div>{% endif %}
+  <label>Setup code <input name="code" value="{{ form.get('code', '') }}" placeholder="XXXX-XXXX-XXXX" autocapitalize="characters" spellcheck="false" required autofocus></label>
+  <label>User name <input name="name" value="{{ form.get('name', '') }}" autocomplete="username" autocapitalize="none" spellcheck="false" required pattern="[a-zA-Z0-9][a-zA-Z0-9._-]{0,31}" title="Letters, digits, dot, dash or underscore"></label>
+  <label>Password <input name="password" type="password" autocomplete="new-password" minlength="10" required></label>
+  <label>Password again <input name="confirm" type="password" autocomplete="new-password" minlength="10" required></label>
+  <p class="hint">At least 10 characters. A passphrase of a few random words is easiest.</p>
+  <button class="btn primary wide" type="submit">Create account</button>
+</form>
+{% endblock %}

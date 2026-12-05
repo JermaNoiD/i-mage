@@ -1,0 +1,13 @@
+{% extends 'base.html' %}
+{% block title %}Shares{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Shares</h1>
+  <div class="head-actions"><button class="btn primary" type="button" data-share>New share</button></div>
+</div>
+<p class="muted lead">Private, end-to-end encrypted links to one gallery each. Expired and revoked shares are deleted from the bucket.</p>
+<div class="notice" data-s3-note hidden></div>
+<label class="check"><input type="checkbox" data-show-ended> Show expired and revoked</label>
+<div data-shares class="cards"><p class="muted">Loading…</p></div>
+{% include '_share_dialog.html' %}
+{% endblock %}

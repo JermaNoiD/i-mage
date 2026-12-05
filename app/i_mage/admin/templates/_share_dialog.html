@@ -1,0 +1,29 @@
+<dialog class="modal" data-share-dialog>
+  <form method="dialog" class="stack" data-share-form>
+    <h2 data-share-heading>Share with a client</h2>
+    <label data-share-gallery-row>Gallery <select name="gallery" data-share-gallery></select></label>
+    <label>Title for the client <input name="title" maxlength="120" placeholder="(the gallery title)"></label>
+    <label>Expires <select name="expires">
+      <option value="">Site default</option><option value="7d">In 1 week</option><option value="14d">In 2 weeks</option>
+      <option value="30d">In 30 days</option><option value="90d">In 90 days</option><option value="365d">In a year</option>
+      <option value="never">Never</option><option value="date">On a date…</option></select></label>
+    <label data-expiry-date hidden>Date <input type="date" name="date"></label>
+    <label>Originals <select name="downloads"><option value="default">Gallery / site default</option>
+      <option value="yes">Client may download</option><option value="no">No downloads</option></select></label>
+    <label>Password (optional) <input name="password" type="password" autocomplete="new-password" minlength="8" placeholder="Link alone opens it">
+      <span class="hint">With a password, the link and the password are both needed.</span></label>
+    <label data-remove-password hidden class="check"><input type="checkbox" name="remove_password"> Remove the password</label>
+    <label>Private note <input name="note" maxlength="200" placeholder="Only you see this"></label>
+    <div class="error" data-error hidden></div>
+    <div class="row end"><button class="btn ghost" value="cancel" formnovalidate>Cancel</button><button class="btn primary" value="ok">Save</button></div>
+  </form>
+</dialog>
+<dialog class="modal" data-link-dialog>
+  <form method="dialog" class="stack">
+    <h2>Share link</h2>
+    <p class="muted">The key is the part after <code>#</code>: anyone with the whole link can open the gallery<span data-link-pw> (plus the password)</span>.</p>
+    <input class="mono" readonly data-link-input>
+    <p class="hint" data-link-note></p>
+    <div class="row end"><button class="btn" type="button" data-copy-link>Copy</button><button class="btn primary" value="ok">Done</button></div>
+  </form>
+</dialog>

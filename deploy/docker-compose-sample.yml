@@ -1,33 +1,59 @@
-# I-Mage publisher. It renders the public galleries and pushes them to the RustFS bucket.
-# It is a run-and-exit job with no ports: the public site is the bucket, served by Traefik
-# (see traefik-photos-labels.yml).
+# I-Mage on the NAS host.
+#
+#   i-mage-admin  the web admin (LAN only: never port-forward it). The public site is the bucket, served
+#                 by Traefik (see traefik-photos-labels.yml), so nothing here is exposed to the internet.
+#                 First run: `docker compose logs i-mage-admin` shows the setup code.
+#   i-mage        the same image as a run-and-exit job, for cron or one-off commands:
 #
 #   docker compose -f deploy/docker-compose-sample.yml run --rm i-mage scan
 #   docker compose -f deploy/docker-compose-sample.yml run --rm i-mage setup-bucket   # once
-#   docker compose -f deploy/docker-compose-sample.yml run --rm i-mage publish --dry-run
-#   docker compose -f deploy/docker-compose-sample.yml run --rm i-mage publish
+#   docker compose -f deploy/docker-compose-sample.yml run --rm i-mage publish        # e.g. daily from cron
 #
 # S3_KEY / S3_SECRET come from a .env file beside this one (never commit it):
 #   S3_KEY=...
 #   S3_SECRET=...
+x-i-mage: &i-mage
+  image: i-mage:dev
+  build: ..
+  user: "1024:100"  # owner of the library/config/data folders on the NAS
+  environment: &env
+    S3_ENDPOINT: http://rustfs:9000
+    S3_BUCKET: photos
+    S3_KEY: ${S3_KEY:?set S3_KEY in .env}
+    S3_SECRET: ${S3_SECRET:?set S3_SECRET in .env}
+    RENDITION_WIDTHS: "400,800,1200,1600,2400,3200"
+    TILE_SIZE: "512"
+    RENDER_WORKERS: "2"  # ~2 GB of RAM per worker for 100 MP photos
+  networks: [proxy]
+
 services:
-  i-mage:
-    image: i-mage:dev
-    build: ..
-    user: "1024:100"  # owner of the library/config/data folders on the NAS
+  i-mage-admin:
+    <<: *i-mage
+    command: admin
+    restart: unless-stopped
     environment:
-      S3_ENDPOINT: http://rustfs:9000
-      S3_BUCKET: photos
-      S3_KEY: ${S3_KEY:?set S3_KEY in .env}
-      S3_SECRET: ${S3_SECRET:?set S3_SECRET in .env}
-      RENDITION_WIDTHS: "400,800,1200,1600,2400,3200"
-      TILE_SIZE: "512"
-      RENDER_WORKERS: "2"  # ~2 GB of RAM per worker for 100 MP photos
+      <<: *env
+      INGEST_DIR: /ingest
+    ports:
+      - "8090:8090"  # LAN only: don't forward this port on your router
+    volumes:
+      - /path/to/photos/library:/library  # read-write: the admin moves photos and writes gallery.yaml
+      - /path/to/photos/ingest:/ingest  # drop folder (optional)
+      - /path/to/i-mage/config:/config:ro
+      - /path/to/i-mage/data:/data  # local disk; /data/admin and /data/shares hold secrets
+      - /etc/localtime:/etc/localtime:ro  # Inbox batches are named by local time
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/healthz', timeout=5)"]
+      interval: 60s
+      timeout: 10s
+
+  i-mage:
+    <<: *i-mage
+    profiles: [jobs]  # not started by `up`; use `run --rm i-mage <command>`
     volumes:
       - /path/to/photos/library:/library:ro
       - /path/to/i-mage/config:/config:ro
       - /path/to/i-mage/data:/data
-    networks: [proxy]
 
 networks:
   proxy:

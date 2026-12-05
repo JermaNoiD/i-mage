@@ -1,0 +1,14 @@
+<dialog class="modal" data-new-gallery-dialog>
+  <form method="dialog" class="stack" data-new-gallery-form>
+    <h2>New gallery</h2>
+    <label>Title <input name="title" required maxlength="120" placeholder="Smith Wedding"></label>
+    <label>Folder <input name="rel" required maxlength="200" placeholder="clients/Smith Wedding" spellcheck="false">
+      <span class="hint">Inside the library. Use / for sub-folders, e.g. <code>clients/Smith Wedding</code>.</span></label>
+    <fieldset class="radios"><legend>Visibility</legend>
+      <label><input type="radio" name="visibility" value="private" checked> Private: only through shares</label>
+      <label><input type="radio" name="visibility" value="public"> Public: on the site</label>
+    </fieldset>
+    <div class="error" data-error hidden></div>
+    <div class="row end"><button class="btn ghost" value="cancel" formnovalidate>Cancel</button><button class="btn primary" value="ok">Create</button></div>
+  </form>
+</dialog>

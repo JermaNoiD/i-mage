@@ -1,0 +1,13 @@
+{% extends '_auth.html' %}
+{% block title %}Sign in{% endblock %}
+{% block content %}
+<form class="card auth-card" method="post" autocomplete="on">
+  <h1 class="brand-big">I-Mage</h1>
+  <p class="muted">Sign in to the admin.</p>
+  {% if error %}<div class="notice error" role="alert">{{ error }}</div>{% endif %}
+  <label>User name <input name="name" value="{{ name }}" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus></label>
+  <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+  <button class="btn primary wide" type="submit">Sign in</button>
+  <p class="hint">Forgot it? Run <code>python -m i_mage user reset-password NAME</code> in the container.</p>
+</form>
+{% endblock %}

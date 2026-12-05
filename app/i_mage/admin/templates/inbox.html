@@ -1,0 +1,18 @@
+{% extends 'base.html' %}
+{% block title %}Inbox{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Inbox</h1>
+  <div class="head-actions">
+    <label class="btn primary" for="file-input">Upload photos</label>
+    <input id="file-input" type="file" accept=".jpg,.jpeg,image/jpeg" multiple hidden>
+  </div>
+</div>
+<p class="muted lead">New photos wait here until you put them in a gallery. Drop JPEGs anywhere on this page to upload them.</p>
+<section class="strip" data-ingest></section>
+<section class="uploads" data-uploads hidden></section>
+<div data-batches class="batches"><p class="muted">Loading…</p></div>
+<section class="strip trash" data-trash hidden></section>
+<div class="dropzone" data-dropzone hidden><div>Drop photos to upload</div></div>
+{% endblock %}
+{% block extra %}{% include '_selection.html' %}{% endblock %}

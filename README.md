@@ -19,9 +19,11 @@ Built so far:
   to a RustFS/S3 bucket and served by Traefik, so no app server is exposed.
 - **Encrypted client shares**: a private link per client gallery. It is end-to-end encrypted, with
   optional password, expiry and original downloads. See [Client shares](#client-shares).
+- **Web admin**: sign-in, browser upload and a watched ingest folder, an Inbox, galleries, shares and
+  publishing, all from the browser. See [Web admin](#web-admin).
 - **Command line** and **Docker image**.
 
-Still to come: the web admin (upload and ingest), raw culling, and the round trip with your editing apps.
+Still to come: raw culling, and the round trip with your editing apps.
 
 ## Library layout
 
@@ -76,11 +78,53 @@ Run `publish` on a schedule (for example daily from cron) so expired shares are 
 
 A full sample setup is in [`deploy/`](deploy/):
 
-- `docker-compose-sample.yml`: the publisher job.
+- `docker-compose-sample.yml`: the web admin and the publisher job.
 - `traefik-photos-labels.yml`: the `photos.<domain>` route, as labels for the existing `rustfs` container.
 
 The route only passes GET and HEAD. It maps `/gallery/` to `index.html` and shows the site's 404 page for
 missing files. It also adds a strict Content Security Policy and strips the S3 headers.
+
+## Web admin
+
+```sh
+docker run -d --name i-mage-admin -p 8090:8090 \
+  -v /photos/library:/library -v /photos/ingest:/ingest -v /photos/i-mage-config:/config:ro -v i-mage-data:/data \
+  -e INGEST_DIR=/ingest -e S3_ENDPOINT=… -e S3_BUCKET=… -e S3_KEY=… -e S3_SECRET=… \
+  i-mage:dev admin
+docker logs i-mage-admin          # the first-time setup code
+```
+
+Keep the admin on your own network. Don't port-forward it; the public site is the bucket. The library
+mount must be **read-write**, because the admin moves photos and writes `gallery.yaml`.
+
+**First run:** the admin prints a one-time setup code in its log (it is also in
+`/data/admin/setup-code`). Open `http://<server>:8090`, enter the code, and create your account. The code
+means a stranger on your network can't claim the admin before you do. Forgot your password?
+`docker exec -it i-mage-admin python -m i_mage user reset-password <name>`.
+
+- **Inbox**: new photos land here first, in `_inbox/` inside the library. The gallery scan skips that
+  folder, so nothing in the Inbox is ever published. Upload by dragging JPEGs onto the page, or drop them
+  in the ingest folder. Photos already in the library are recognised by content and skipped. Select
+  photos (click the circle, shift-click for a range, ⌘/Ctrl-A for all) to move them into a gallery or
+  delete them.
+- **Ingest folder** (`INGEST_DIR`): checked every 30 seconds. A file is only taken once it has stopped
+  changing, so a copy in progress is never picked up half-written. It is moved into the Inbox by default;
+  Settings can switch that to copy instead, and other file types are left where they are.
+- **Galleries**: create, rename (shares follow), set title, description, public/private, order and the
+  original-download default, drag to reorder, pick a cover. Removing a gallery sends its photos back to
+  the Inbox. Nothing is deleted.
+- **Trash**: deleted photos go to `_trash/` in the library until you empty it from the Inbox page.
+- **Shares**: create, copy the link, edit (title, expiry, downloads, password) and revoke. Changes are
+  uploaded right away.
+- **Publish**: one button renders new photos and uploads the site and the shares, with progress and a
+  log. A dot on *Publish* means there are changes that aren't live yet.
+- **Settings**: Inbox and ingest options, accounts, and a read-only view of `site.yaml`. Editing the
+  site settings in the admin is planned next.
+
+The admin's own pages show small HDR previews (stored in `/data/previews/`). Sign-in uses a hashed
+password (scrypt), a signed HttpOnly cookie, CSRF protection on every change and throttling of failed
+sign-ins. If you reach the admin over HTTPS (for example through Traefik, LAN-only), set
+`ADMIN_COOKIE_SECURE=true`, plus `ADMIN_TRUST_PROXY=true` so it sees the real client address.
 
 ## Client shares
 
@@ -164,7 +208,7 @@ an `<img>` (never a canvas), because browsers only render HDR in images.
 
 | Variable | Default | |
 |---|---|---|
-| `LIBRARY_DIR` | `/library` | Galleries. A read-only mount is fine. |
+| `LIBRARY_DIR` | `/library` | Galleries. Read-only is fine for the command line; the admin needs read-write. |
 | `CONFIG_DIR` | `/config` | `site.yaml`, themes and assets. A read-only mount is fine. |
 | `DATA_DIR` | `/data` | Renditions, the built site and app state. Use a local disk. |
 | `RENDITION_WIDTHS` | `400,800,1200,1600,2400,3200` | Width ladder |
@@ -176,6 +220,12 @@ an `<img>` (never a canvas), because browsers only render HDR in images.
 | `S3_KEY` / `S3_SECRET` | | Credentials with write access to that bucket |
 | `S3_REGION` | `us-east-1` | |
 | `PUBLISH_WORKERS` | `16` | Parallel uploads |
+| `INBOX_DIR` / `TRASH_DIR` | `<library>/_inbox` / `<library>/_trash` | Admin: new and deleted photos. Same disk as the library, so moves are instant. |
+| `INGEST_DIR` | (off) | Admin: a drop folder to watch |
+| `ADMIN_PORT` / `ADMIN_BIND` | `8090` / `0.0.0.0` | |
+| `ADMIN_COOKIE_SECURE` | `false` | `true` when the admin is only reached over HTTPS |
+| `ADMIN_TRUST_PROXY` | `false` | `true` behind one reverse proxy (uses its X-Forwarded-For/-Proto) |
+| `MAX_UPLOAD_MB` | `2048` | Largest single upload |
 
 Renditions are written to `/data/renditions/<content hash>/` and published under
 `r/<content hash>-<settings hash>/`. Published files carry no EXIF, so GPS and serial numbers never leave

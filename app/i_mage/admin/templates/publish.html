@@ -1,0 +1,16 @@
+{% extends 'base.html' %}
+{% block title %}Publish{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Publish</h1>
+  <div class="head-actions">
+    <button class="btn ghost" type="button" data-publish="dry">Check changes</button>
+    <button class="btn primary" type="button" data-publish="real">Publish now</button>
+  </div>
+</div>
+<p class="muted lead">Renders any new photos, then uploads the public site and the active shares to the bucket. Only what changed is uploaded.</p>
+<div class="notice" data-publish-state></div>
+<section data-current class="card stack" hidden></section>
+<h2>History</h2>
+<div data-history class="list"></div>
+{% endblock %}

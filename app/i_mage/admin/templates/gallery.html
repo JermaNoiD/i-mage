@@ -1,0 +1,53 @@
+{% extends 'base.html' %}
+{% block title %}Gallery{% endblock %}
+{% block body_attrs %} data-rel="{{ rel }}"{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="{{ url_for('galleries') }}">Galleries</a> / <span data-crumb>{{ rel }}</span></p>
+<div class="page-head">
+  <h1 data-title>…</h1>
+  <div class="head-actions">
+    <a class="btn ghost" data-public-link hidden target="_blank" rel="noopener">View on site</a>
+    <button class="btn primary" type="button" data-share>Share with a client</button>
+  </div>
+</div>
+<div class="gallery-layout">
+  <section>
+    <div class="toolbar">
+      <span class="muted" data-photo-count></span>
+      <span class="muted hint" data-order-hint></span>
+    </div>
+    <div class="grid" data-grid></div>
+  </section>
+  <aside class="side">
+    <form class="card stack" data-settings-form>
+      <h2>Settings</h2>
+      <label>Title <input name="title" maxlength="120"></label>
+      <label>Description <textarea name="description" rows="3" maxlength="2000"></textarea></label>
+      <fieldset class="radios"><legend>Visibility</legend>
+        <label><input type="radio" name="visibility" value="private"> Private (shares only)</label>
+        <label><input type="radio" name="visibility" value="public"> Public (on the site)</label>
+      </fieldset>
+      <label>Order <select name="sort">
+        <option value="name">By file name</option><option value="taken">By capture time</option><option value="manual">Manual (drag photos)</option>
+      </select></label>
+      <label>Client downloads of originals <select name="downloads">
+        <option value="default">Site default</option><option value="yes">Allowed</option><option value="no">Not allowed</option>
+      </select><span class="hint">For shares only: the public site never offers originals.</span></label>
+      <div class="row end"><span class="saved muted" data-saved hidden>Saved</span><button class="btn primary" type="submit">Save</button></div>
+    </form>
+    <div class="card stack" data-gallery-shares></div>
+    <details class="card stack danger-zone">
+      <summary>Rename or remove</summary>
+      <form class="stack" data-rename-form>
+        <label>Folder <input name="to" spellcheck="false"></label>
+        <span class="hint">Moves the folder. Shares follow it; the public address changes.</span>
+        <button class="btn" type="submit">Rename</button>
+      </form>
+      <button class="btn danger" type="button" data-delete-gallery>Remove gallery</button>
+      <span class="hint">Its photos go back to the Inbox. Nothing is deleted.</span>
+    </details>
+  </aside>
+</div>
+{% include '_share_dialog.html' %}
+{% endblock %}
+{% block extra %}{% include '_selection.html' %}{% endblock %}

@@ -1,4 +1,5 @@
-# I-Mage: HDR photo hosting. Command-line jobs: scan / inspect / render / build / publish / serve / setup-bucket.
+# I-Mage: HDR photo hosting. `admin` runs the web admin (port 8090, LAN only); the other commands are
+# run-and-exit jobs: scan / inspect / render / build / publish / serve / setup-bucket / share / user.
 FROM python:3.12-slim AS build
 WORKDIR /build
 COPY requirements.txt .
@@ -21,5 +22,6 @@ ENV LIBRARY_DIR=/library \
     PYTHONDONTWRITEBYTECODE=1
 USER 1000:1000
 VOLUME ["/data"]
+EXPOSE 8090
 ENTRYPOINT ["python", "-m", "i_mage"]
 CMD ["scan"]
