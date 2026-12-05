@@ -25,6 +25,7 @@ from .. import __version__
 from ..app_settings import AppSettings
 from ..auth import AuthError, Throttle, UserStore, check_password_rules
 from ..config import Config
+from ..formats import LABELS, PHOTO_EXTENSIONS, is_photo_name
 from ..curate import Workspace
 from ..services import Ingester, Jobs, Previews
 from ..shares import ShareStore
@@ -66,7 +67,7 @@ class Services:
                     dirnames[:] = [d for d in dirnames if not d.startswith(('.', '_')) and d not in ('@eaDir', '#recycle')]
                 else:
                     dirnames[:] = [d for d in dirnames if not d.startswith('.')]
-                paths += [os.path.join(dirpath, f) for f in files if f.lower().endswith(('.jpg', '.jpeg')) and not f.startswith('.')]
+                paths += [os.path.join(dirpath, f) for f in files if is_photo_name(f)]
         return paths
 
     def _maintenance(self) -> None:
@@ -117,7 +118,8 @@ def create_app(cfg: Config | None = None, services: Services | None = None, star
     @app.context_processor
     def _globals():
         return {'version': __version__, 'user': g.get('user'), 'csrf': session.get('csrf', ''),
-                'cfg': cfg, 'asset': _asset_url}
+                'cfg': cfg, 'asset': _asset_url, 'photo_accept': ','.join(PHOTO_EXTENSIONS),
+                'photo_labels': LABELS.replace('JPEG, ', '')}
 
     def _asset_url(name: str) -> str:
         path = os.path.join(app.static_folder or '', name)

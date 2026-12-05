@@ -5,10 +5,10 @@
   <h1>Inbox</h1>
   <div class="head-actions">
     <label class="btn primary" for="file-input">Upload photos</label>
-    <input id="file-input" type="file" accept=".jpg,.jpeg,image/jpeg" multiple hidden>
+    <input id="file-input" type="file" accept="{{ photo_accept }}" multiple hidden>
   </div>
 </div>
-<p class="muted lead">New photos wait here until you put them in a gallery. Drop JPEGs anywhere on this page to upload them.</p>
+<p class="muted lead">New photos wait here until you put them in a gallery. Drop photos anywhere on this page to upload them: JPEG (HDR kept) and also {{ photo_labels }}.</p>
 <section class="strip" data-ingest></section>
 <section class="uploads" data-uploads hidden></section>
 <div data-batches class="batches"><p class="muted">Loading…</p></div>

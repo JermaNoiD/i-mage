@@ -24,6 +24,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from . import sharecrypto as sc
+from .formats import mime_of
 from .library import Library, LibraryError
 from .site_builder import IMMUTABLE, Obj, SiteBuilder
 
@@ -106,6 +107,15 @@ class Share:
         self.meta = dict(self.meta, exp=expires)
 
 
+def new_share_id() -> str:
+    """16 URL-safe characters that never start with - or _ (a leading dash reads as an option on the command
+    line: `share revoke -x…` failed)."""
+    while True:
+        sid = secrets.token_urlsafe(12)
+        if sid[0].isalnum():
+            return sid
+
+
 class ShareStore:
     def __init__(self, data_dir: str):
         self.dir = os.path.join(data_dir, 'shares')
@@ -142,7 +152,7 @@ class ShareStore:
                title: str = '', note: str = '') -> Share:
         if downloads not in ('default', 'yes', 'no'):
             raise ShareError('downloads must be default, yes or no')
-        share = Share(id=secrets.token_urlsafe(12), gallery=gallery, created=now_utc().isoformat(),
+        share = Share(id=new_share_id(), gallery=gallery, created=now_utc().isoformat(),
                       link=sc.b64u(secrets.token_bytes(32)), content=sc.b64u(secrets.token_bytes(32)), meta={},
                       expires=expires, downloads=downloads, title=title.strip(), note=note.strip())
         share.set_secret(password)
@@ -259,7 +269,7 @@ class ShareBuilder:
                 chunks = max(1, -(-size // CHUNK))
                 for i in range(chunks):
                     add(f'o/{e["key"]}/{i}', path=photo.path, offset=i * CHUNK, length=min(CHUNK, size - i * CHUNK))
-                entry['o'] = {'n': photo.name, 's': size, 'k': e['key'], 'c': chunks}
+                entry['o'] = {'n': photo.name, 's': size, 'k': e['key'], 'c': chunks, 'm': mime_of(photo.name)}
             photos.append(entry)
         site = self.sb.site
         index = {

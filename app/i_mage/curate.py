@@ -24,13 +24,13 @@ from datetime import datetime
 
 import yaml
 
-from .library import GALLERY_FILE, PHOTO_EXTENSIONS, SKIP_DIRS, GallerySettings, Library, LibraryError, slugify
-from .renditions import exif_summary
+from .library import GALLERY_FILE, SKIP_DIRS, GallerySettings, Library, LibraryError, slugify
+from .formats import LABELS, PHOTO_EXTENSIONS as _EXTS, check as check_format, is_photo_name
+from .renditions import exif_summary_file
 
 log = logging.getLogger('i_mage.curate')
 
 INCOMING = '.incoming'
-JPEG_MAGIC = b'\xff\xd8\xff'
 _BAD_NAME = re.compile(r'[^\w.\- ()+,&@]')
 
 
@@ -43,8 +43,8 @@ def safe_filename(name: str) -> str:
     name = os.path.basename((name or '').replace('\\', '/')).strip()
     name = _BAD_NAME.sub('_', name).lstrip('._ ')
     stem, ext = os.path.splitext(name)
-    if ext.lower() not in PHOTO_EXTENSIONS:
-        raise CurateError(f'{name or "file"}: only JPEG photos (.jpg, .jpeg) can be imported for now')
+    if ext.lower() not in _EXTS:
+        raise CurateError(f'{name or "file"}: not a supported photo format ({LABELS}; raw files are not supported)')
     stem = stem[:120] or 'photo'
     return stem + ext.lower()
 
@@ -73,13 +73,13 @@ def _move(src: str, dest: str) -> None:
 
 
 def _is_photo(name: str) -> bool:
-    return name.lower().endswith(PHOTO_EXTENSIONS) and not name.startswith('.')
+    return is_photo_name(name)
 
 
 def _taken_day(path: str) -> str:
+    """YYYY-MM-DD the photo was taken (by content, so a temp file without an extension works too)."""
     try:
-        with open(path, 'rb') as f:
-            taken = str(exif_summary(f.read(256 * 1024)).get('taken') or '')
+        taken = str(exif_summary_file(path).get('taken') or '')
         return datetime.strptime(taken[:10], '%Y:%m:%d').strftime('%Y-%m-%d')
     except (OSError, ValueError):
         return 'Undated'
@@ -196,7 +196,7 @@ class Workspace:
 
     def receive(self, stream, filename: str, batch: str | None = None, limit: int | None = None,
                 label: str = 'Upload') -> Received:
-        """Store one incoming photo (from a stream) in the Inbox. Hashes while writing, checks it is a JPEG,
+        """Store one incoming photo (from a stream) in the Inbox. Hashes while writing, checks the format,
         skips it if the same photo is already in the library or Inbox (when inbox.duplicates = skip)."""
         name = safe_filename(filename)
         limit = limit or self.cfg.max_upload_mb * 1024 * 1024
@@ -211,8 +211,11 @@ class Workspace:
                     chunk = stream.read(1 << 20)
                     if not chunk:
                         break
-                    if size == 0 and not chunk[:3] == JPEG_MAGIC:
-                        raise CurateError(f'{name} is not a JPEG file')
+                    if size == 0:
+                        try:
+                            check_format(name, chunk[:4096])
+                        except ValueError as e:
+                            raise CurateError(str(e)) from e
                     size += len(chunk)
                     if size > limit:
                         raise CurateError(f'{name} is larger than the {limit // (1024 * 1024)} MB limit')
@@ -255,7 +258,7 @@ class Workspace:
     # ----- ingest folder ----------------------------------------------------------------------------
 
     def ingest_once(self, now: float | None = None) -> dict:
-        """One pass over INGEST_DIR: bring in every JPEG that has stopped changing. Returns counts."""
+        """One pass over INGEST_DIR: bring in every photo that has stopped changing. Returns counts."""
         root = self.cfg.ingest_dir
         result = {'added': 0, 'duplicates': 0, 'failed': 0, 'waiting': 0, 'skipped': 0, 'batch': ''}
         if not root or not os.path.isdir(root):

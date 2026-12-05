@@ -29,6 +29,8 @@ def env(library, tmp_path, monkeypatch):
     monkeypatch.setenv('CONFIG_DIR', str(config))
     monkeypatch.setenv('RENDITION_WIDTHS', '400,800')
     monkeypatch.setenv('TILE_SIZE', '256')
+    for var in ('S3_ENDPOINT', 'S3_BUCKET', 'S3_KEY', 'S3_SECRET', 'S3_PREFIX', 'SHARE_PASSWORD', 'ADMIN_PASSWORD'):
+        monkeypatch.delenv(var, raising=False)  # tests never talk to a real bucket, whatever the shell has set
     return {'library': library, 'config': config, 'data': tmp_path / 'data', 'site': tmp_path / 'data' / 'site'}
 
 

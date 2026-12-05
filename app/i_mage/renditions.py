@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from PIL import ExifTags, Image
 
 from . import __version__
+from . import formats  # noqa: F401  (registers the HEIF opener for exif_summary)
 from .gainmap import Decoded, scaled
 
 PIPELINE = 1  # bump when output changes, so cached renditions are rebuilt
@@ -86,6 +87,20 @@ def exif_summary(data: bytes) -> dict:
         exif = Image.open(io.BytesIO(data)).getexif()
     except Exception:
         return {}
+    return _summarize(exif)
+
+
+def exif_summary_file(path: str) -> dict:
+    """exif_summary() for a file on disk, reading only its header (Pillow opens lazily: no pixel decode,
+    so a 300 MB TIFF costs a few KB)."""
+    try:
+        with Image.open(path) as img:
+            return _summarize(img.getexif())
+    except Exception:
+        return {}
+
+
+def _summarize(exif) -> dict:
     merged = dict(exif)
     try:
         merged.update(exif.get_ifd(ExifTags.IFD.Exif))

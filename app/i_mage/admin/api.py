@@ -10,6 +10,7 @@ from flask import Blueprint, g, jsonify, request
 from ..app_settings import SettingsError
 from ..auth import AuthError
 from ..curate import CurateError
+from ..formats import LABELS, PHOTO_EXTENSIONS
 from ..library import GallerySettings, Library, LibraryError
 from ..shares import ShareError, now_utc, parse_expiry
 from ..site_config import SiteConfig
@@ -93,6 +94,7 @@ def inbox():
                         'photos': [_photo('inbox', p['path'], p['name'], p['size']) for p in b['photos']]})
     return jsonify(batches=batches, ingest=s.ingester.status(), trash=s.ws.trash_summary(),
                    grouping=s.settings.get('inbox.grouping'), max_upload_mb=s.cfg.max_upload_mb,
+                   formats={'extensions': list(PHOTO_EXTENSIONS), 'labels': LABELS},
                    previews=s.previews.pending())
 
 

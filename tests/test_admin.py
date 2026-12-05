@@ -232,7 +232,8 @@ def test_upload_to_inbox_with_hdr_preview(api, services, cfg):
 def test_upload_rejects_bad_files_and_skips_duplicates(api, cfg, library):
     batch = api.post('/api/inbox/batches', {})['batch']
     assert 'not a JPEG' in api.upload('x.jpg', b'GIF89a' + b'\0' * 100, batch, status=400)['error']
-    assert 'only JPEG' in api.upload('x.png', make_sdr_jpeg(100, 80), batch, status=400)['error']
+    assert 'not a supported photo format' in api.upload('x.gif', make_sdr_jpeg(100, 80), batch, status=400)['error']
+    assert 'is not a PNG file' in api.upload('x.png', make_sdr_jpeg(100, 80), batch, status=400)['error']
     assert 'larger than' in api.upload('big.jpg', b'\xff\xd8\xff' + os.urandom(6 * 1024 * 1024), batch, status=413)['error']
     r = api.upload('../../../etc/evil.jpg', make_sdr_jpeg(100, 80), batch)
     assert r['name'] == 'evil.jpg' and os.path.exists(os.path.join(cfg.inbox_dir, batch, 'evil.jpg'))

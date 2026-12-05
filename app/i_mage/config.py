@@ -60,7 +60,7 @@ def _prefix(raw: str) -> str:
 
 @dataclass(frozen=True)
 class Config:
-    library_dir: str = '/library'  # galleries: one folder each, delivered JPEGs inside (read-only is fine)
+    library_dir: str = '/library'  # galleries: one folder each, delivered photos inside (read-only is fine)
     data_dir: str = '/data'  # renditions cache and app state (local disk, not NFS)
     rendition_widths: tuple[int, ...] = (400, 800, 1200, 1600, 2400, 3200)  # srcset ladder, gain maps kept
     tile_size: int = 512  # deep-zoom tiles (each its own gain-map JPEG)

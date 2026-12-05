@@ -188,6 +188,13 @@ def test_missing_gallery_stops_the_build(env, capsys):
     assert f'share update {share_id} --gallery' in capsys.readouterr().err
 
 
+def test_share_ids_never_look_like_options(monkeypatch):
+    from i_mage import shares
+    seq = iter(['-startsWithDash1', '_underscoreFirst', 'Abc123-_xyzQWER'])
+    monkeypatch.setattr(shares.secrets, 'token_urlsafe', lambda n: next(seq))
+    assert shares.new_share_id() == 'Abc123-_xyzQWER'
+
+
 def test_parse_expiry():
     now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
     assert parse_expiry('30d', 7, now) == '2026-12-31T12:00:00+00:00'

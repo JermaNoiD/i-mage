@@ -276,9 +276,19 @@ def build(primary: Image.Image, gainmap: Image.Image | None, src: GainMapJpeg, q
 # ----- decoded images -------------------------------------------------------------------------------
 
 class Decoded:
-    """A gain-map JPEG decoded once (orientation applied to both images) for many renditions/tiles."""
+    """A photo decoded once (orientation applied to both images) for many renditions/tiles.
+
+    JPEGs keep their gain map. Other formats (formats.py) become a plain SDR source with their colour
+    profile, so the same rendering path writes ordinary JPEG renditions for them."""
 
     def __init__(self, data: bytes):
+        if data[:2] != SOI:
+            from .formats import open_image
+            img = open_image(data)
+            self.src = GainMapJpeg(JpegPart(b'', _icc_segments(img.info.get('icc_profile'))), None)
+            self.base = img
+            self.gm = None
+            return
         self.src = parse(data)
         base = Image.open(io.BytesIO(self.src.primary.data))
         orientation = self.src.orientation

@@ -627,15 +627,15 @@ Pages.inbox = () => {
   function renderIngest(ing) {
     const box = $('[data-ingest]');
     if (!ing.configured) {
-      fill(box, el('span', { class: 'grow muted', text: 'No ingest folder. Set INGEST_DIR on the container to have new JPEGs dropped there brought in automatically.' }));
+      fill(box, el('span', { class: 'grow muted', text: 'No ingest folder. Set INGEST_DIR on the container to have new photos dropped there brought in automatically.' }));
       return;
     }
     const last = ing.last || {};
-    const parts = [`${ing.mode === 'copy' ? 'Copies' : 'Moves'} new JPEGs from `, el('code', { text: ing.folder })];
+    const parts = [`${ing.mode === 'copy' ? 'Copies' : 'Moves'} new photos from `, el('code', { text: ing.folder })];
     const info = ing.error ? el('span', { class: 'error', text: ing.error })
       : el('span', { class: 'muted', text: !ing.enabled ? 'Paused (Settings)' : `Checked ${fmtAgo(ing.last_run)}` +
         (last.added ? ` · ${last.added} added` : '') + (last.duplicates ? ` · ${last.duplicates} already in the library` : '') +
-        (last.waiting ? ` · ${last.waiting} still arriving` : '') + (last.skipped ? ` · ${last.skipped} non-JPEG files left there` : '') });
+        (last.waiting ? ` · ${last.waiting} still arriving` : '') + (last.skipped ? ` · ${plural(last.skipped, 'other file')} left there` : '') });
     fill(box, el('span', { class: 'grow' }, ...parts), info,
       el('button', { class: 'btn small', type: 'button', disabled: !ing.enabled, onclick: async () => {
         try { await api('POST', '/api/ingest/run', {}); toast('Checking the ingest folder…'); setTimeout(load, 2500); } catch (e) { fail(e); }
@@ -657,14 +657,15 @@ Pages.inbox = () => {
   }
 
   selectionBar(grid, { onDone: load });
-  Uploader.init({ onBatchDone: load, maxMb: () => (data ? data.max_upload_mb : 2048) });
+  Uploader.init({ onBatchDone: load, maxMb: () => (data ? data.max_upload_mb : 2048), formats: () => (data ? data.formats : null) });
   load();
 };
 
 const Uploader = {
-  init({ onBatchDone, maxMb }) {
+  init({ onBatchDone, maxMb, formats }) {
     this.onBatchDone = onBatchDone;
     this.maxMb = maxMb;
+    this.formats = formats;
     this.box = $('[data-uploads]');
     const input = $('#file-input');
     input.addEventListener('change', () => { this.add([...input.files]); input.value = ''; });
@@ -683,9 +684,10 @@ const Uploader = {
     window.addEventListener('beforeunload', (e) => { if (this.busy) { e.preventDefault(); e.returnValue = ''; } });
   },
   async add(files) {
-    const jpegs = files.filter((f) => /\.jpe?g$/i.test(f.name));
+    const fmt = this.formats() || { extensions: ['.jpg', '.jpeg'], labels: 'JPEG' };
+    const jpegs = files.filter((f) => fmt.extensions.some((ext) => f.name.toLowerCase().endsWith(ext)));
     const skipped = files.length - jpegs.length;
-    if (skipped) toast(`${plural(skipped, 'file')} skipped: only JPEGs can be imported for now.`, 'error');
+    if (skipped) toast(`${plural(skipped, 'file')} skipped: only photos (${fmt.labels}) can be imported. Raw files aren't supported.`, 'error');
     if (!jpegs.length) return;
     const limit = this.maxMb() * 1024 * 1024;
     const tooBig = jpegs.filter((f) => f.size > limit);

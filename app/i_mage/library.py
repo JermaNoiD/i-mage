@@ -1,4 +1,4 @@
-"""The library: plain folders on disk. Every folder holding delivered JPEGs (or a gallery.yaml) is a gallery.
+"""The library: plain folders on disk. Every folder holding delivered photos (or a gallery.yaml) is a gallery.
 
   /library/
     portfolio/
@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
-PHOTO_EXTENSIONS = ('.jpg', '.jpeg')
+from .formats import PHOTO_EXTENSIONS  # noqa: E402  (JPEG first; see formats.py)
 SKIP_DIRS = {'@eaDir', '#recycle', '#snapshot', '.git'}
 GALLERY_FILE = 'gallery.yaml'
 
@@ -126,11 +126,9 @@ def _sort(photos: list[Photo], s: GallerySettings) -> list[Photo]:
         rank = {name: i for i, name in enumerate(s.order)}
         return sorted(by_name, key=lambda p: (rank.get(p.name, len(rank)), p.name.lower()))
     if s.sort == 'taken':
-        from .renditions import exif_summary
+        from .renditions import exif_summary_file
         def taken(p: Photo):
-            with open(p.path, 'rb') as f:
-                head = f.read(256 * 1024)  # EXIF sits at the start
-            return str(exif_summary(head).get('taken') or '9999'), p.name.lower()
+            return str(exif_summary_file(p.path).get('taken') or '9999'), p.name.lower()
         return sorted(by_name, key=taken)
     return by_name
 

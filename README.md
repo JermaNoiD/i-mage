@@ -7,11 +7,29 @@ Most hosting tools resize the SDR part of an HDR JPEG and throw away its **gain 
 image that tells HDR screens how much brighter each area should be). Their thumbnails come out flat.
 I-Mage resizes the photo and its gain map together, so every size keeps HDR.
 
+## Photo formats
+
+| Format | Extensions | |
+|---|---|---|
+| JPEG | `.jpg` `.jpeg` | The main format. HDR gain maps (Phocus, Lightroom, Ultra HDR) are kept at every size. |
+| HEIC / HEIF | `.heic` `.heif` `.hif` | Published in SDR |
+| AVIF | `.avif` | Published in SDR |
+| PNG, WebP | `.png` `.webp` | Published in SDR. Transparency becomes white. |
+| TIFF | `.tif` `.tiff` | Published in SDR (8-bit; 16-bit files are reduced) |
+
+Every format is published as JPEG renditions that keep the original's colour profile and orientation.
+Camera details show in the viewer, just as for JPEGs. The originals stay as they are: a client share that allows downloads hands out the exact file you
+uploaded, in its own format. Raw camera files (3FR, CR3, DNG, …) are not supported. Export JPEGs from your
+editor instead.
+
+A file's contents must match its extension, so a renamed or unsupported file is refused with a clear
+message.
+
 ## Status
 
 Built so far:
 
-- **Library**: plain folders. Every folder of JPEGs is a gallery, set up with an optional `gallery.yaml`.
+- **Library**: plain folders. Every folder of photos is a gallery, set up with an optional `gallery.yaml`.
 - **Renditions**: each photo at several widths, so the browser can pick a sharp size for the screen. Also
   a deep-zoom tile pyramid. Every file keeps the original's gain map, colour profile and HDR settings.
 - **Public site**: a static site built from the public galleries only. It has a justified photo grid, a
@@ -51,7 +69,7 @@ theme: ''                # theme name (default: the site theme)
 ```
 
 Folders named `@eaDir`, `#recycle`, or starting with `.` or `_` are skipped. Photo titles and captions
-come from the JPEG's own metadata (`dc:title` and `dc:description`, as written by Lightroom, Capture One
+come from the photo's own metadata (`dc:title` and `dc:description`, as written by Lightroom, Capture One
 and similar apps).
 
 ## Commands
@@ -103,13 +121,14 @@ means a stranger on your network can't claim the admin before you do. Forgot you
 `docker exec -it i-mage-admin python -m i_mage user reset-password <name>`.
 
 - **Inbox**: new photos land here first, in `_inbox/` inside the library. The gallery scan skips that
-  folder, so nothing in the Inbox is ever published. Upload by dragging JPEGs onto the page, or drop them
-  in the ingest folder. Photos already in the library are recognised by content and skipped. Select
+  folder, so nothing in the Inbox is ever published. Upload by dragging photos onto the page, or drop
+  them in the ingest folder. Photos already in the library are recognised by content and skipped. Select
   photos (click the circle, shift-click for a range, ⌘/Ctrl-A for all) to move them into a gallery or
   delete them.
 - **Ingest folder** (`INGEST_DIR`): checked every 30 seconds. A file is only taken once it has stopped
   changing, so a copy in progress is never picked up half-written. It is moved into the Inbox by default;
-  Settings can switch that to copy instead, and other file types are left where they are.
+  Settings can switch that to copy instead. Anything that isn't a supported photo (raws included) is left
+  where it is.
 - **Galleries**: create, rename (shares follow), set title, description, public/private, order and the
   original-download default, drag to reorder, pick a cover. Removing a gallery sends its photos back to
   the Inbox. Nothing is deleted.
@@ -238,7 +257,8 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest tests
 ```
 
-Put a real gain-map JPEG at `./Scotland_0213.jpg` to run the real-file test. Sample photos are git-ignored.
+HEIC support comes from `pillow-heif` (in `requirements.txt`). Put a real gain-map JPEG at
+`./Scotland_0213.jpg` to run the real-file test. Sample photos are git-ignored.
 
 `scripts/hdrcheck.swift` measures HDR headroom with Core Image (macOS):
 `swiftc -O scripts/hdrcheck.swift -o hdrcheck && ./hdrcheck file.jpg`

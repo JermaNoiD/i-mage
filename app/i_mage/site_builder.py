@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from . import __version__
-from .gainmap import JpegPart, _app_segments
+from .formats import read_xmp
 from .library import Gallery, Library, Photo, slugify
 from .renditions import RenditionStore
 from .site_config import SiteConfig
@@ -100,12 +100,9 @@ def _short_hash(data: bytes) -> str:
 
 
 def photo_text(path: str) -> tuple[str, str]:
-    """Title and caption written by Lightroom/Phocus/Capture One into the JPEG's XMP (dc:title, dc:description)."""
-    try:
-        with open(path, 'rb') as f:
-            head = f.read(512 * 1024)
-        xmp = JpegPart(head, _app_segments(head)[0]).xmp
-    except OSError:
+    """Title and caption written by Lightroom/Phocus/Capture One into the photo's XMP (dc:title, dc:description)."""
+    xmp = read_xmp(path)
+    if not xmp:
         return '', ''
 
     def alt(tag):

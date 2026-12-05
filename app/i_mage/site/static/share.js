@@ -184,7 +184,7 @@
       parts.push(await C.decrypt(keys, logical, buf));
       progress((i + 1) / p.o.c);
     }
-    var blob = new Blob(parts, { type: 'image/jpeg' });
+    var blob = new Blob(parts, { type: p.o.m || 'application/octet-stream' });
     if (blob.size !== p.o.s) throw new Error('size mismatch');
     var url = URL.createObjectURL(blob);
     var a = document.createElement('a');

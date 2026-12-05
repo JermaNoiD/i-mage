@@ -73,7 +73,7 @@ class Section:
 
 INBOX = Section('inbox', 'Inbox and ingest', 'admin', (
     Field('ingest.enabled', 'Watch the ingest folder', 'bool', True,
-          'New JPEGs dropped into the ingest folder are brought into the Inbox. Needs INGEST_DIR to be set.'),
+          'New photos dropped into the ingest folder are brought into the Inbox. Needs INGEST_DIR to be set.'),
     Field('ingest.mode', 'When bringing files in', 'choice', 'move',
           'Move empties the ingest folder. Copy leaves the files where they are and remembers what it has '
           'already imported.',
