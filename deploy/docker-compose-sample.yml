@@ -19,6 +19,7 @@ x-i-mage: &i-mage
   environment: &env
     S3_ENDPOINT: http://rustfs:9000
     S3_BUCKET: photos
+    S3_PUBLIC_URL: https://photos.example.com  # the site's public address (can differ from S3_ENDPOINT)
     S3_KEY: ${S3_KEY:?set S3_KEY in .env}
     S3_SECRET: ${S3_SECRET:?set S3_SECRET in .env}
     RENDITION_WIDTHS: "400,800,1200,1600,2400,3200"
@@ -39,7 +40,7 @@ services:
     volumes:
       - /path/to/photos/library:/library  # read-write: the admin moves photos and writes gallery.yaml
       - /path/to/photos/ingest:/ingest  # drop folder (optional)
-      - /path/to/i-mage/config:/config:ro
+      - /path/to/i-mage/config:/config  # read-write: the Site page writes site.yaml, logos and fonts
       - /path/to/i-mage/data:/data  # local disk; /data/admin and /data/shares hold secrets
       - /etc/localtime:/etc/localtime:ro  # Inbox batches are named by local time
     healthcheck:

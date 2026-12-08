@@ -106,14 +106,16 @@ missing files. It also adds a strict Content Security Policy and strips the S3 h
 
 ```sh
 docker run -d --name i-mage-admin -p 8090:8090 \
-  -v /photos/library:/library -v /photos/ingest:/ingest -v /photos/i-mage-config:/config:ro -v i-mage-data:/data \
+  -v /photos/library:/library -v /photos/ingest:/ingest -v /photos/i-mage-config:/config -v i-mage-data:/data \
   -e INGEST_DIR=/ingest -e S3_ENDPOINT=… -e S3_BUCKET=… -e S3_KEY=… -e S3_SECRET=… \
   i-mage:dev admin
 docker logs i-mage-admin          # the first-time setup code
 ```
 
 Keep the admin on your own network. Don't port-forward it; the public site is the bucket. The library
-mount must be **read-write**, because the admin moves photos and writes `gallery.yaml`.
+mount must be **read-write**, because the admin moves photos and writes `gallery.yaml`. Mount `/config`
+read-write too to edit the site from the admin. Read-only works, but the Site page then only shows the
+settings.
 
 **First run:** the admin prints a one-time setup code in its log (it is also in
 `/data/admin/setup-code`). Open `http://<server>:8090`, enter the code, and create your account. The code
@@ -137,8 +139,13 @@ means a stranger on your network can't claim the admin before you do. Forgot you
   uploaded right away.
 - **Publish**: one button renders new photos and uploads the site and the shares, with progress and a
   log. A dot on *Publish* means there are changes that aren't live yet.
-- **Settings**: Inbox and ingest options, accounts, and a read-only view of `site.yaml`. Editing the
-  site settings in the admin is planned next.
+- **Site**: title, address, footer, theme, custom CSS, fonts, logo, the loading screen and the share
+  defaults. A live sample shows the loading screen as you edit. **Preview** builds the real site with the
+  saved settings and opens it inside the admin, before anything is published. Saving writes `site.yaml`
+  (the previous version is kept as `site.yaml.bak`) and is checked exactly like a build, so a bad colour
+  or a missing file is refused with a message. If `site.yaml` was edited by hand after the page loaded, the
+  save stops instead of overwriting it. Comments in a hand-written `site.yaml` are not kept.
+- **Settings**: Inbox and ingest options and accounts.
 
 The admin's own pages show small HDR previews (stored in `/data/previews/`). Sign-in uses a hashed
 password (scrypt), a signed HttpOnly cookie, CSRF protection on every change and throttling of failed
@@ -228,7 +235,7 @@ an `<img>` (never a canvas), because browsers only render HDR in images.
 | Variable | Default | |
 |---|---|---|
 | `LIBRARY_DIR` | `/library` | Galleries. Read-only is fine for the command line; the admin needs read-write. |
-| `CONFIG_DIR` | `/config` | `site.yaml`, themes and assets. A read-only mount is fine. |
+| `CONFIG_DIR` | `/config` | `site.yaml`, themes and assets. Read-only is fine for the command line; the admin's Site page needs read-write. |
 | `DATA_DIR` | `/data` | Renditions, the built site and app state. Use a local disk. |
 | `RENDITION_WIDTHS` | `400,800,1200,1600,2400,3200` | Width ladder |
 | `TILE_SIZE` | `512` | Zoom tile size |
@@ -238,6 +245,7 @@ an `<img>` (never a canvas), because browsers only render HDR in images.
 | `S3_BUCKET` / `S3_PREFIX` | / empty | Where the site goes. Give it its own bucket or prefix. |
 | `S3_KEY` / `S3_SECRET` | | Credentials with write access to that bucket |
 | `S3_REGION` | `us-east-1` | |
+| `S3_PUBLIC_URL` | | Where visitors reach the site, when it isn't the S3 address. Example: upload to `https://s3.test.com`, publish as `https://phototest.test.com`. Used for share links and link previews. `base_url` in `site.yaml` (Site → Address) overrides it. |
 | `PUBLISH_WORKERS` | `16` | Parallel uploads |
 | `INBOX_DIR` / `TRASH_DIR` | `<library>/_inbox` / `<library>/_trash` | Admin: new and deleted photos. Same disk as the library, so moves are instant. |
 | `INGEST_DIR` | (off) | Admin: a drop folder to watch |

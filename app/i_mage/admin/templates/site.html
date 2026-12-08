@@ -1,0 +1,56 @@
+{% extends 'base.html' %}
+{% block title %}Site{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Site</h1>
+  <div class="head-actions">
+    <a class="btn ghost" href="{{ url_for('preview') }}" target="_blank" rel="noopener" data-open-preview hidden>Open preview</a>
+    <button class="btn" type="button" data-build-preview>Preview</button>
+    <a class="btn ghost" href="{{ url_for('publish') }}">Publish…</a>
+  </div>
+</div>
+<p class="muted lead">How the public site and the share pages look. Changes are saved to <code data-site-file>site.yaml</code>; they go live when you publish.</p>
+<div class="notice" data-site-notice hidden></div>
+<div class="notice" data-preview-status hidden></div>
+<form class="site-form" data-site-form autocomplete="off">
+  <div class="site-cols">
+    <div class="stack" data-site-sections></div>
+    <aside class="stack">
+      <section class="card stack" id="loading-preview">
+        <h2>Loading screen preview</h2>
+        <div class="intro-sample" data-intro-sample>
+          <img alt="" data-intro-logo hidden>
+          <div class="intro-sample-text" data-intro-text></div>
+          <div class="intro-sample-sub" data-intro-sub></div>
+        </div>
+        <span class="hint">Roughly how it looks; Preview shows the real thing.</span>
+      </section>
+      <section class="card stack" id="fonts">
+        <h2>Fonts</h2>
+        <p class="hint">Upload font files (WOFF2 is best), then name the family. Use the family in the loading screen or in your theme/CSS.</p>
+        <div class="list" data-fonts></div>
+        <div class="row wrap">
+          <button class="btn small" type="button" data-add-font>Add font</button>
+          <label class="btn small ghost upload-btn">Upload font file<input type="file" accept=".woff2,.woff,.ttf,.otf" data-upload-font hidden></label>
+        </div>
+      </section>
+      <section class="card stack" id="images">
+        <h2>Images</h2>
+        <p class="hint">Logos for the loading screen (SVG, PNG, WebP, JPEG, GIF, AVIF).</p>
+        <div class="asset-grid" data-images></div>
+        <label class="btn small ghost upload-btn">Upload image<input type="file" accept=".svg,.png,.webp,.jpg,.jpeg,.gif,.avif" data-upload-image hidden></label>
+      </section>
+    </aside>
+  </div>
+  <section class="card stack" id="css">
+    <h2>Custom CSS</h2>
+    <p class="hint">Loaded after the theme, on the site and on share pages. Override the theme's variables here, e.g. <code>:root { --accent: #c9a96e; }</code></p>
+    <textarea class="mono css-box" name="css" rows="10" spellcheck="false" data-css></textarea>
+  </section>
+  <div class="savebar" data-savebar hidden>
+    <span data-save-msg>Unsaved changes</span>
+    <button class="btn ghost small" type="button" data-discard>Discard</button>
+    <button class="btn primary" type="submit">Save</button>
+  </div>
+</form>
+{% endblock %}

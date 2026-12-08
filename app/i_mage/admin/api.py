@@ -7,7 +7,7 @@ import time
 
 from flask import Blueprint, g, jsonify, request
 
-from ..app_settings import SettingsError
+from ..app_settings import SITE_SECTIONS, AppSettings, SettingsError
 from ..auth import AuthError
 from ..curate import CurateError
 from ..formats import LABELS, PHOTO_EXTENSIONS
@@ -280,7 +280,7 @@ def gallery_order():
 
 def _site() -> SiteConfig:
     try:
-        return SiteConfig.load(svc().cfg.config_dir)
+        return SiteConfig.load(svc().cfg.config_dir, default_base_url=svc().cfg.s3_public_url)
     except LibraryError as e:
         raise ApiError(f'site.yaml has a problem: {e}', 409) from e
 
@@ -380,8 +380,12 @@ def shares_revoke(share_id: str):
 @bp.get('/jobs')
 def jobs_list():
     s = svc()
+    try:
+        public_url = _site().base_url
+    except ApiError:
+        public_url = ''
     return jsonify(jobs=[j.to_dict() for j in s.jobs.all()], s3=s.cfg.s3_enabled, state=s.state.get(),
-                   missing=s.cfg.s3_missing())
+                   missing=s.cfg.s3_missing(), public_url=public_url)
 
 
 @bp.get('/jobs/<job_id>')
@@ -424,7 +428,7 @@ def settings_get():
     site = None
     site_error = ''
     try:
-        st = SiteConfig.load(s.cfg.config_dir)
+        st = SiteConfig.load(s.cfg.config_dir, default_base_url=s.cfg.s3_public_url)
         site = {'title': st.title, 'description': st.description, 'base_url': st.base_url, 'theme': st.theme,
                 'footer': st.footer, 'show_exif': st.show_exif, 'custom_css': st.custom_css,
                 'fonts': [f.family for f in st.fonts],
@@ -440,7 +444,7 @@ def settings_get():
                    paths={'library': cfg.library_dir, 'inbox': cfg.inbox_dir, 'trash': cfg.trash_dir,
                           'ingest': cfg.ingest_dir, 'data': cfg.data_dir, 'config': cfg.config_dir},
                    s3={'enabled': cfg.s3_enabled, 'bucket': cfg.s3_bucket, 'prefix': cfg.s3_prefix,
-                       'endpoint': cfg.s3_endpoint})
+                       'endpoint': cfg.s3_endpoint, 'public_url': cfg.s3_public_url})
 
 
 @bp.patch('/settings')
@@ -450,6 +454,70 @@ def settings_patch():
     values = s.settings.update(data.get('values') or {})
     s.ingester.poke()
     return jsonify(values=values)
+
+
+# ----- site settings (site.yaml) --------------------------------------------------------------------
+
+def _site_state() -> dict:
+    s = svc()
+    try:
+        state = s.site.state()
+        error = ''
+    except LibraryError as e:  # a broken hand edit: show it, and still let the page fix things
+        state = {'values': {}, 'fonts': [], 'css': '', 'css_file': 'custom.css', 'themes': s.site.themes(),
+                 'assets': s.site.assets(), 'writable': s.site.writable, 'version': s.site.version(),
+                 'file': s.site.path}
+        error = str(e)
+    preview = next((j for j in s.jobs.all() if j.kind == 'preview'), None)
+    built = os.path.isfile(os.path.join(s.preview_dir, 'index.html'))
+    return dict(state, error=error, schema=AppSettings.schema(SITE_SECTIONS), public_url=s.cfg.s3_public_url,
+                preview={'built': built, 'job': preview.to_dict() if preview else None})
+
+
+@bp.get('/site')
+def site_get():
+    return jsonify(_site_state())
+
+
+@bp.patch('/site')
+def site_patch():
+    data = body()
+    s = svc()
+    values = data.get('values') or {}
+    if not isinstance(values, dict):
+        raise ApiError('values must be an object')
+    css = data.get('css')
+    if css is not None and not isinstance(css, str):
+        raise ApiError('css must be text')
+    s.site.update(values, data.get('fonts'), css, version=data.get('version'))
+    s.state.touch()
+    return jsonify(_site_state())
+
+
+@bp.put('/site/assets')
+def site_asset_upload():
+    s = svc()
+    kind = request.args.get('kind')
+    if kind not in ('image', 'font'):
+        raise ApiError('kind must be image or font')
+    name = s.site.save_asset(request.args.get('name', ''), request.stream, kind)
+    return jsonify(name=name, assets=s.site.assets())
+
+
+@bp.delete('/site/assets')
+def site_asset_delete():
+    body()
+    s = svc()
+    s.site.delete_asset(request.args.get('name', ''))
+    return jsonify(assets=s.site.assets())
+
+
+@bp.post('/site/preview')
+def site_preview():
+    body()
+    s = svc()
+    job = s.jobs.submit('preview', 'Build a preview of the site', ['build', '--out', s.preview_dir])
+    return jsonify(job=job.to_dict())
 
 
 @bp.get('/users')

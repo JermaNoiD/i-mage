@@ -919,6 +919,9 @@ Pages.publish = () => {
       state.className = 'notice ok';
       state.textContent = r.state.published_at ? `Everything is published (last publish ${fmtAgo(r.state.published_at)}).` : 'Nothing published from the admin yet.';
     }
+    if (r.public_url && r.state.published_at) {
+      state.append(' ', el('a', { href: r.public_url + '/', target: '_blank', rel: 'noopener', text: 'View the site' }));
+    }
     const running = r.jobs.find((j) => j.state === 'running' || j.state === 'queued');
     if (running && !watching) watching = running.id;
     const hist = $('[data-history]');
@@ -971,19 +974,10 @@ Pages.settings = () => {
     fill(box, ...r.schema.filter((s) => s.source === 'admin').map((s) => el('section', { class: 'card stack', id: s.id },
       el('h2', { text: s.title }), s.help ? el('p', { class: 'muted', text: s.help }) : null,
       ...s.fields.map((f) => field(f, r.values[f.key])))));
-    $('[data-site-file]').textContent = r.site_file;
-    const site = $('[data-site]');
-    if (r.site_error) fill(site, el('div', { class: 'notice error', text: r.site_error }));
-    else {
-      const st = r.site;
-      fill(site, kv([['Title', st.title], ['Address (base_url)', st.base_url || '(not set)'], ['Theme', st.theme],
-        ['Fonts', st.fonts.join(', ') || '(system)'], ['Loading screen', !st.loading.enabled ? 'off' : (st.loading.text ? `on: "${st.loading.text}"${st.loading.subtext ? ' / ' + st.loading.subtext : ''}` : 'on')],
-        ['Camera details', st.show_exif ? 'shown' : 'hidden'], ['Footer', st.footer || '(none)'],
-        ['Share defaults', `${st.shares.expires_days ? st.shares.expires_days + ' days' : 'never expire'}, downloads ${st.shares.downloads ? 'allowed' : 'off'}`]]));
-    }
     const p = r.paths;
     fill($('[data-paths]'), kv([['Library', p.library], ['Inbox', p.inbox], ['Trash', p.trash], ['Ingest folder', p.ingest || '(off)'],
-      ['App data', p.data], ['Config', p.config], ['Bucket', r.s3.enabled ? `${r.s3.endpoint} / ${r.s3.bucket}${r.s3.prefix ? '/' + r.s3.prefix : ''}` : '(S3 not configured)']]));
+      ['App data', p.data], ['Config', p.config], ['Bucket', r.s3.enabled ? `${r.s3.endpoint} / ${r.s3.bucket}${r.s3.prefix ? '/' + r.s3.prefix : ''}` : '(S3 not configured)'],
+      ['Public address', r.site && r.site.base_url ? r.site.base_url : '(not set: S3_PUBLIC_URL or Site → Address)']]));
   }
 
   function kv(rows) {
@@ -1032,6 +1026,286 @@ Pages.settings = () => {
   });
   load();
   users();
+};
+
+Pages.site = () => {
+  const form = $('[data-site-form]');
+  const notice = $('[data-site-notice]');
+  let state = null;     // last state from the server
+  let dirty = false;
+  const loadedFonts = new Set();
+
+  const fieldId = (key) => 'f-' + key.replace(/\./g, '-');
+
+  function markDirty() {
+    dirty = true;
+    $('[data-savebar]').hidden = false;
+    $('[data-save-msg]').textContent = 'Unsaved changes';
+    sample();
+  }
+
+  function input(f, value) {
+    const id = fieldId(f.key);
+    const common = { id, name: f.key, 'data-key': f.key };
+    if (f.kind === 'bool') return el('input', { ...common, type: 'checkbox', checked: !!value });
+    if (f.kind === 'choice') return el('select', common, f.choices.map(([v, l]) => el('option', { value: v, selected: v === value }, l)));
+    if (f.kind === 'theme') return el('select', common, state.themes.map((t) => el('option', { value: t, selected: t === value }, t)));
+    if (f.kind === 'asset') {
+      return el('select', common, el('option', { value: '' }, '(none)'),
+        state.assets.images.map((a) => el('option', { value: a.name, selected: a.name === value }, a.name)));
+    }
+    if (f.kind === 'int' || f.kind === 'number') {
+      return el('input', { ...common, type: 'number', min: f.min, max: f.max, step: f.kind === 'number' ? '0.1' : '1', value });
+    }
+    if (f.kind === 'textarea') return el('textarea', { ...common, rows: 3 }, value || '');
+    if (f.kind === 'color') {
+      const text = el('input', { ...common, value: value || '', spellcheck: 'false', class: 'grow' });
+      const hex = /^#[0-9a-f]{6}$/i.test(value) ? value : (/^#[0-9a-f]{3}$/i.test(value) ? '#' + value.slice(1).split('').map((c) => c + c).join('') : '#000000');
+      const pick = el('input', { type: 'color', value: hex, 'aria-label': f.label + ' picker' });
+      pick.addEventListener('input', () => { text.value = pick.value; markDirty(); });
+      return el('div', { class: 'row' }, pick, text);
+    }
+    if (f.kind === 'font') {
+      return el('input', { ...common, value: value || '', list: 'font-families', placeholder: '(theme default)', spellcheck: 'false' });
+    }
+    return el('input', { ...common, value: value ?? '', spellcheck: 'false' });
+  }
+
+  function field(f, value) {
+    const control = input(f, value);
+    const help = f.help ? el('span', { class: 'hint', text: f.help }) : null;
+    if (f.kind === 'bool') return el('label', { class: 'check', for: fieldId(f.key) }, control, f.label, help);
+    return el('label', { for: fieldId(f.key) }, f.label, control, help);
+  }
+
+  function readValue(node) {
+    if (node.type === 'checkbox') return node.checked;
+    if (node.type === 'number') return node.value === '' ? null : Number(node.value);
+    return node.value;
+  }
+
+  function currentValues() {
+    const out = {};
+    $$('[data-key]', form).forEach((n) => { out[n.dataset.key] = readValue(n); });
+    return out;
+  }
+
+  function changedValues() {
+    const now = currentValues();
+    const out = {};
+    for (const [k, v] of Object.entries(now)) if (JSON.stringify(v) !== JSON.stringify(state.values[k])) out[k] = v;
+    return out;
+  }
+
+  // ----- fonts -----
+  function fontRow(f = { family: '', file: '', weight: '400', style: 'normal' }) {
+    const files = state.assets.fonts.map((a) => a.name);
+    const row = el('div', { class: 'font-row', 'data-font': '' },
+      el('input', { 'data-f': 'family', value: f.family, placeholder: 'Family name', 'aria-label': 'Family', spellcheck: 'false' }),
+      el('select', { 'data-f': 'file', 'aria-label': 'File' }, el('option', { value: '' }, '(choose a file)'),
+        files.map((n) => el('option', { value: n, selected: n === f.file }, n))),
+      el('select', { 'data-f': 'weight', 'aria-label': 'Weight' },
+        [['300', 'Light'], ['400', 'Regular'], ['500', 'Medium'], ['600', 'Semibold'], ['700', 'Bold'], ['100 900', 'Variable']]
+          .map(([v, l]) => el('option', { value: v, selected: v === String(f.weight) }, l))),
+      el('select', { 'data-f': 'style', 'aria-label': 'Style' }, ['normal', 'italic'].map((v) => el('option', { value: v, selected: v === f.style }, v))),
+      el('button', { class: 'btn ghost small', type: 'button', 'aria-label': 'Remove font', onclick: () => { row.remove(); markDirty(); families(); } }, '✕'));
+    return row;
+  }
+
+  function fontsNow() {
+    return $$('[data-font]', form).map((r) => {
+      const o = {};
+      $$('[data-f]', r).forEach((n) => { o[n.dataset.f] = n.value.trim(); });
+      return o;
+    });
+  }
+
+  function families() {
+    let list = $('#font-families');
+    if (!list) { list = el('datalist', { id: 'font-families' }); document.body.append(list); }
+    const names = [...new Set(fontsNow().map((f) => f.family).filter(Boolean))];
+    fill(list, names.map((n) => el('option', { value: n })));
+    for (const f of fontsNow()) {  // make the sample able to use them (font-src 'self')
+      const k = f.family + '|' + f.file + '|' + f.weight + '|' + f.style;
+      if (!f.family || !f.file || loadedFonts.has(k) || !window.FontFace) continue;
+      loadedFonts.add(k);
+      const face = new FontFace(f.family, `url(/site-assets/${encodeURI(f.file)})`, { weight: f.weight, style: f.style });
+      face.load().then((ff) => { document.fonts.add(ff); sample(); }).catch(() => {});
+    }
+  }
+
+  // ----- images -----
+  function renderImages() {
+    fill($('[data-images]'), state.assets.images.length ? state.assets.images.map((a) => el('figure', { class: 'asset' },
+      el('img', { src: '/site-assets/' + encodeURI(a.name) + '?v=' + a.size, alt: '' }),
+      el('figcaption', {}, el('span', { text: a.name }),
+        el('button', { class: 'btn ghost small', type: 'button', 'aria-label': 'Delete ' + a.name, onclick: async () => {
+          if (!(await confirmDialog(`Delete ${a.name}?`, 'Delete', true))) return;
+          try { state.assets = (await api('DELETE', '/api/site/assets?name=' + encodeURIComponent(a.name), {})).assets; refreshAssetPickers(); } catch (e) { fail(e); }
+        } }, '✕')))) : [el('p', { class: 'muted', text: 'No images yet.' })]);
+  }
+
+  function refreshAssetPickers() {
+    renderImages();
+    $$('[data-key="loading.logo"]', form).forEach((sel) => {
+      const v = sel.value;
+      fill(sel, el('option', { value: '' }, '(none)'), state.assets.images.map((a) => el('option', { value: a.name, selected: a.name === v }, a.name)));
+    });
+    $$('[data-f="file"]', form).forEach((sel) => {
+      const v = sel.value;
+      fill(sel, el('option', { value: '' }, '(choose a file)'), state.assets.fonts.map((a) => el('option', { value: a.name, selected: a.name === v }, a.name)));
+    });
+  }
+
+  async function upload(file, kind) {
+    const q = new URLSearchParams({ kind, name: file.name });
+    const res = await fetch('/api/site/assets?' + q, { method: 'PUT', body: file, credentials: 'same-origin',
+      headers: { 'X-CSRF-Token': CSRF, 'Content-Type': 'application/octet-stream' } });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || 'Upload failed');
+    state.assets = body.assets;
+    return body.name;
+  }
+
+  // ----- loading-screen sample -----
+  function sample() {
+    const v = currentValues();
+    const box = $('[data-intro-sample]');
+    box.style.background = v['loading.background'] || '#000';
+    box.style.color = v['loading.color'] || '#fff';
+    box.style.fontFamily = v['loading.font'] || '';
+    box.classList.toggle('off', !v['loading.enabled']);
+    $('[data-intro-text]').textContent = v['loading.text'] || '';
+    $('[data-intro-sub]').textContent = v['loading.subtext'] || '';
+    const logo = $('[data-intro-logo]');
+    logo.hidden = !v['loading.logo'];
+    if (v['loading.logo']) logo.src = '/site-assets/' + encodeURI(v['loading.logo']);
+    const empty = !v['loading.text'] && !v['loading.subtext'] && !v['loading.logo'];
+    $('[data-intro-text]').textContent = v['loading.enabled'] ? (v['loading.text'] || (empty ? '(nothing to show: add a text or logo)' : '')) : 'Turned off';
+  }
+
+  // ----- load / save -----
+  function render() {
+    $('[data-site-file]').textContent = state.file;
+    const problems = [];
+    if (state.error) problems.push(state.error);
+    if (!state.writable) problems.push('The config folder is read-only for the admin, so these settings can only be viewed. Mount it read-write to edit here.');
+    notice.hidden = !problems.length;
+    notice.className = 'notice ' + (state.error ? 'error' : 'warn');
+    notice.textContent = problems.join(' ');
+    fill($('[data-site-sections]'), state.schema.map((sec) => el('section', { class: 'card stack', id: sec.id },
+      el('h2', { text: sec.title }), ...sec.fields.map((f) => field(f, state.values[f.key])))));
+    fill($('[data-fonts]'), state.fonts.map((f) => fontRow(f)));
+    $('[data-css]').value = state.css;
+    refreshAssetPickers();
+    families();
+    $$('input, select, textarea, button[type=submit]', form).forEach((n) => { n.disabled = !state.writable; });
+    const addr = $('[data-key="base_url"]', form);
+    if (addr && state.public_url) addr.placeholder = state.public_url + '  (from S3_PUBLIC_URL)';
+    dirty = false;
+    $('[data-savebar]').hidden = true;
+    sample();
+    renderPreview();
+  }
+
+  async function load() {
+    try { state = await api('GET', '/api/site'); } catch (e) { fail(e); return; }
+    render();
+  }
+
+  form.addEventListener('input', markDirty);
+  form.addEventListener('change', (e) => { if (e.target.closest('[data-font]')) families(); markDirty(); });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const payload = { values: changedValues(), version: state.version };
+    const fonts = fontsNow();
+    if (JSON.stringify(fonts) !== JSON.stringify(state.fonts)) payload.fonts = fonts;
+    const css = $('[data-css]').value;
+    if (css !== state.css) payload.css = css;
+    $('[data-save-msg]').textContent = 'Saving…';
+    try {
+      state = await api('PATCH', '/api/site', payload);
+      render();
+      toast('Saved. Preview it, or publish to make it live.', 'ok');
+    } catch (ex) {
+      $('[data-save-msg]').textContent = 'Not saved';
+      notice.hidden = false;
+      notice.className = 'notice error';
+      notice.textContent = ex.message;
+      notice.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+  });
+  $('[data-discard]').addEventListener('click', () => render());
+  window.addEventListener('beforeunload', (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+  $('[data-add-font]').addEventListener('click', () => { $('[data-fonts]').append(fontRow()); markDirty(); });
+  $('[data-upload-font]').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const name = await upload(file, 'font');
+      refreshAssetPickers();
+      const family = file.name.replace(/\.[^.]+$/, '').replace(/[-_ ]?(regular|bold|italic|light|medium|semibold|variable|vf|webfont)\b/gi, '').replace(/[-_]+/g, ' ').trim();
+      $('[data-fonts]').append(fontRow({ family, file: name, weight: /bold/i.test(file.name) ? '700' : '400', style: /italic/i.test(file.name) ? 'italic' : 'normal' }));
+      markDirty();
+      families();
+      toast(`Uploaded ${name}. Check the family name, then save.`, 'ok');
+    } catch (ex) { fail(ex); }
+  });
+  $('[data-upload-image]').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const name = await upload(file, 'image');
+      refreshAssetPickers();
+      const logo = $('[data-key="loading.logo"]', form);
+      if (logo && !logo.value) { logo.value = name; markDirty(); }
+      toast(`Uploaded ${name}`, 'ok');
+    } catch (ex) { fail(ex); }
+  });
+
+  // ----- preview -----
+  let previewTimer = null;
+  function renderPreview(job) {
+    const p = state.preview;
+    job = job || p.job;
+    const box = $('[data-preview-status]');
+    $('[data-open-preview]').hidden = !p.built;
+    if (!job) { box.hidden = true; return; }
+    const active = job.state === 'running' || job.state === 'queued';
+    box.hidden = false;
+    box.className = 'notice ' + (job.state === 'failed' ? 'error' : active ? '' : 'ok');
+    box.textContent = active ? `Building the preview: ${job.phase}${job.total ? ` ${job.done}/${job.total}` : ''}…`
+      : job.state === 'done' ? `Preview built ${fmtAgo(job.finished)}.` : `Preview failed: ${job.summary}`;
+    $('[data-build-preview]').disabled = active;
+  }
+  async function watch(id) {
+    clearTimeout(previewTimer);
+    try {
+      const { job } = await api('GET', `/api/jobs/${id}`);
+      renderPreview(job);
+      if (job.state === 'running' || job.state === 'queued') { previewTimer = setTimeout(() => watch(id), 1000); return; }
+      state.preview.built = job.state === 'done' || state.preview.built;
+      state.preview.job = job;
+      renderPreview(job);
+      if (job.state === 'done') toast('Preview ready: use "Open preview".', 'ok');
+    } catch (e) { fail(e); }
+  }
+  $('[data-build-preview]').addEventListener('click', async () => {
+    if (dirty && !(await confirmDialog('The preview uses the saved settings. Preview without your unsaved changes?', 'Preview anyway'))) return;
+    try {
+      const { job } = await api('POST', '/api/site/preview', {});
+      renderPreview(job);
+      watch(job.id);
+    } catch (e) { fail(e); }
+  });
+
+  load().then(() => {
+    const j = state && state.preview.job;
+    if (j && (j.state === 'running' || j.state === 'queued')) watch(j.id);
+  });
 };
 
 document.addEventListener('DOMContentLoaded', () => {

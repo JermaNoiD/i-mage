@@ -24,7 +24,7 @@ class SettingsError(ValueError):
 class Field:
     key: str
     label: str
-    kind: str  # bool | choice | int | text
+    kind: str  # bool | choice | int | number | text | textarea | color | asset | font | theme
     default: object
     help: str = ''
     choices: tuple[tuple[str, str], ...] = ()  # (value, label)
@@ -50,9 +50,19 @@ class Field:
             if not self.min <= value <= self.max:
                 raise SettingsError(f'{self.label}: must be between {self.min} and {self.max}')
             return value
-        if self.kind == 'text':
-            value = str(value or '').strip()
-            if len(value) > 500:
+        if self.kind == 'number':
+            if isinstance(value, bool):
+                raise SettingsError(f'{self.label}: expected a number')
+            try:
+                value = float(value)
+            except (TypeError, ValueError) as e:
+                raise SettingsError(f'{self.label}: expected a number') from e
+            if not self.min <= value <= self.max:
+                raise SettingsError(f'{self.label}: must be between {self.min} and {self.max}')
+            return value
+        if self.kind in ('text', 'color', 'asset', 'font', 'theme', 'textarea'):
+            value = str(value if value is not None else '').strip()
+            if len(value) > (5000 if self.kind == 'textarea' else 500):
                 raise SettingsError(f'{self.label}: too long')
             return value
         raise SettingsError(f'unknown field kind {self.kind}')
@@ -87,6 +97,41 @@ INBOX = Section('inbox', 'Inbox and ingest', 'admin', (
           'Compared by content, not by name.',
           choices=(('skip', 'Skip them'), ('keep', 'Import them anyway'))),
 ))
+
+# site.yaml, edited on the Site page. Keys are dotted paths into the YAML. SiteConfig.load() does the real
+# validation (colours, fonts, files); clean() here only coerces types.
+SITE_GENERAL = Section('site-general', 'General', 'site.yaml', (
+    Field('title', 'Site title', 'text', 'Photos'),
+    Field('description', 'Description', 'textarea', '', 'Shown on the home page and in link previews.'),
+    Field('base_url', 'Address', 'text', '', 'Where visitors see the site, e.g. https://photos.example.com. It can '
+          'differ from the S3 address the admin uploads to. Leave empty to use S3_PUBLIC_URL. Needed for full '
+          'share links and link-preview images.'),
+    Field('footer', 'Footer', 'text', '', 'e.g. © 2026 Jermanoid'),
+    Field('show_exif', 'Show camera details in the viewer', 'bool', True),
+))
+SITE_LOOK = Section('site-look', 'Theme', 'site.yaml', (
+    Field('theme', 'Theme', 'theme', 'dark', 'Built in: dark, light. Your own: a folder in config/themes/ with a theme.css.'),
+))
+SITE_LOADING = Section('site-loading', 'Loading screen', 'site.yaml', (
+    Field('loading.enabled', 'Show a loading screen', 'bool', True,
+          'It fades to the gallery. It only appears when it has a text, subtext or logo.'),
+    Field('loading.text', 'Text', 'text', '', 'e.g. JERMANOID'),
+    Field('loading.subtext', 'Subtext', 'text', '', 'e.g. photography'),
+    Field('loading.logo', 'Logo', 'asset', '', 'An image you uploaded below (SVG, PNG, WebP, JPEG, GIF, AVIF).'),
+    Field('loading.font', 'Font', 'font', '', 'One of your fonts, or any CSS font list.'),
+    Field('loading.background', 'Background', 'color', '#000'),
+    Field('loading.color', 'Text colour', 'color', '#fff'),
+    Field('loading.hold', 'Seconds before it fades', 'number', 1.2, min=0, max=10),
+    Field('loading.once', 'Show it', 'choice', 'session',
+          choices=(('session', 'Once per visit'), ('always', 'On every page'))),
+))
+SITE_SHARES = Section('site-shares', 'Share defaults', 'site.yaml', (
+    Field('shares.downloads', 'Clients may download originals', 'bool', True,
+          'The default; each gallery and each share can override it.'),
+    Field('shares.expires_days', 'Shares expire after (days)', 'int', 30, '0 = never.', min=0, max=3650),
+))
+SITE_SECTIONS: tuple[Section, ...] = (SITE_GENERAL, SITE_LOOK, SITE_LOADING, SITE_SHARES)
+SITE_FIELDS: dict[str, Field] = {f.key: f for s in SITE_SECTIONS for f in s.fields}
 
 SECTIONS: tuple[Section, ...] = (INBOX,)
 FIELDS: dict[str, Field] = {f.key: f for s in SECTIONS for f in s.fields}
@@ -145,6 +190,6 @@ class AppSettings:
         return self.values()
 
     @staticmethod
-    def schema() -> list[dict]:
+    def schema(sections=None) -> list[dict]:
         return [{'id': s.id, 'title': s.title, 'source': s.source, 'help': s.help,
-                 'fields': [f.to_json() for f in s.fields]} for s in SECTIONS]
+                 'fields': [f.to_json() for f in s.fields]} for s in (sections or SECTIONS)]

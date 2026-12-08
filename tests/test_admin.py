@@ -202,7 +202,8 @@ def test_templates_have_no_inline_script_or_style():
         assert 'style=' not in text and '<style' not in text, name
         assert ' on' + 'click=' not in text, name
     js = open(os.path.join(folder, '..', 'static', 'admin.js')).read()
-    assert '.innerHTML' not in js and 'insertAdjacentHTML' not in js and "style: '" not in js and 'style: `' not in js
+    assert '.innerHTML' not in js and 'insertAdjacentHTML' not in js
+    assert not re.search(r"el\('\w+', \{[^}]*\bstyle:", js) and "setAttribute('style'" not in js  # CSP: no inline styles
 
 
 # ----- inbox and upload -----------------------------------------------------------------------------

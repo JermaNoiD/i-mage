@@ -51,6 +51,13 @@ def _endpoint(raw: str) -> str:
     return raw
 
 
+def _public_url(raw: str) -> str:
+    raw = raw.strip().rstrip('/')
+    if raw and not re.fullmatch(r'https?://[^\s/?#]+(/[^\s?#]*)?', raw):
+        raise ConfigError(f'S3_PUBLIC_URL must look like https://photos.example.com, got {raw!r}')
+    return raw
+
+
 def _prefix(raw: str) -> str:
     raw = raw.strip().strip('/')
     if raw and not re.fullmatch(r'[\w.\-/]+', raw):
@@ -74,6 +81,7 @@ class Config:
     s3_key: str = ''
     s3_secret: str = ''
     s3_prefix: str = ''
+    s3_public_url: str = ''  # where visitors reach the bucket's site (e.g. a Traefik host), when it isn't S3_ENDPOINT
     publish_workers: int = 16
     # Web admin (step 4)
     inbox_dir: str = ''  # new photos waiting to be sorted into galleries (default <library>/_inbox)
@@ -117,6 +125,7 @@ class Config:
             s3_key=os.getenv('S3_KEY', '').strip(),
             s3_secret=os.getenv('S3_SECRET', '').strip(),
             s3_prefix=_prefix(os.getenv('S3_PREFIX', '')),
+            s3_public_url=_public_url(os.getenv('S3_PUBLIC_URL', '')),
             publish_workers=_int('PUBLISH_WORKERS', 16, 1, 64),
             inbox_dir=os.getenv('INBOX_DIR', '').strip(),
             trash_dir=os.getenv('TRASH_DIR', '').strip(),

@@ -130,7 +130,7 @@ def cmd_render(cfg: Config, args) -> int:
 
 def _build(cfg: Config, args, site: bool = True, shares: bool = True) -> tuple[dict, dict] | None:
     """Render what's missing, then the public site's objects and the shares' objects."""
-    site_cfg = SiteConfig.load(cfg.config_dir)
+    site_cfg = SiteConfig.load(cfg.config_dir, default_base_url=cfg.s3_public_url)
     settings = _settings(cfg)
     builder = SiteBuilder(site_cfg, Library(cfg.library_dir), RenditionStore(cfg.data_dir, settings))
     share_builder = ShareBuilder(builder, ShareStore(cfg.data_dir), site_cfg.shares.downloads)
@@ -241,7 +241,7 @@ def _after_change(cfg: Config, args) -> int:
 
 
 def cmd_share(cfg: Config, args) -> int:
-    site_cfg = SiteConfig.load(cfg.config_dir)
+    site_cfg = SiteConfig.load(cfg.config_dir, default_base_url=cfg.s3_public_url)
     store = ShareStore(cfg.data_dir)
     if args.share_cmd == 'list':
         shares = [s for s in store.all() if args.all or s.active()]
@@ -260,7 +260,7 @@ def cmd_share(cfg: Config, args) -> int:
         status = _after_change(cfg, args)
         print(f'Link: {share.url(site_cfg.base_url)}')
         if not site_cfg.base_url:
-            print('(set base_url in site.yaml to get full links)')
+            print('(set S3_PUBLIC_URL, or base_url in site.yaml, to get full links)')
         return status
     share = store.get(args.id)
     if args.share_cmd == 'link':

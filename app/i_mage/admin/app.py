@@ -20,15 +20,18 @@ from datetime import timedelta
 
 from flask import (Flask, abort, flash, g, jsonify, redirect, render_template, request, send_from_directory,
                    session, url_for)
+from werkzeug.exceptions import NotFound
 
 from .. import __version__
 from ..app_settings import AppSettings
 from ..auth import AuthError, Throttle, UserStore, check_password_rules
 from ..config import Config
 from ..formats import LABELS, PHOTO_EXTENSIONS, is_photo_name
+from ..library import LibraryError
 from ..curate import Workspace
 from ..services import Ingester, Jobs, Previews
 from ..shares import ShareStore
+from ..site_settings import SiteSettings
 from .state import AdminState
 
 log = logging.getLogger('i_mage.admin')
@@ -48,6 +51,8 @@ class Services:
         self.previews = Previews(cfg.data_dir)
         self.ws = Workspace(cfg, self.settings, self.previews)
         self.shares = ShareStore(cfg.data_dir)
+        self.site = SiteSettings(cfg.config_dir)
+        self.preview_dir = os.path.join(cfg.data_dir, 'preview')
         self.ingester = Ingester(self.ws, self.settings, on_change=self.state.touch)
         self.jobs = Jobs(cfg.data_dir, env=job_env)
         self.jobs.on_finish = self._job_finished
@@ -153,7 +158,7 @@ def create_app(cfg: Config | None = None, services: Services | None = None, star
 
     @app.after_request
     def _headers(resp):
-        resp.headers['Content-Security-Policy'] = (
+        resp.headers.setdefault('Content-Security-Policy',
             "default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; "
             "connect-src 'self'; font-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; "
             "object-src 'none'")
@@ -163,6 +168,8 @@ def create_app(cfg: Config | None = None, services: Services | None = None, star
         resp.headers['Permissions-Policy'] = 'camera=(), microphone=(), geolocation=()'
         if request.endpoint != 'static' and not request.path.startswith('/media/'):
             resp.headers['Cache-Control'] = 'no-store'
+        if request.endpoint == 'preview':
+            resp.headers['X-Frame-Options'] = 'SAMEORIGIN'  # the Site page may show it in a frame
         return resp
 
     def _is_api() -> bool:
@@ -199,6 +206,9 @@ def create_app(cfg: Config | None = None, services: Services | None = None, star
     def setup():
         if svc.users.has_users():
             return redirect(url_for('login'))
+        code_file = os.path.join(svc.users.dir, 'setup-code')
+        if not os.path.exists(code_file):  # accounts removed while running: make (and log) a new code
+            log.warning('I-Mage first-time setup code: %s (also in %s)', svc.users.setup_code(), code_file)
         error = ''
         if request.method == 'POST':
             wait = svc.throttle.wait_seconds('setup', 'ip:' + _client())
@@ -278,6 +288,45 @@ def create_app(cfg: Config | None = None, services: Services | None = None, star
     @app.get('/settings')
     def settings():
         return render_template('settings.html', page='settings')
+
+    @app.get('/site')
+    def site():
+        return render_template('site.html', page='site')
+
+    # ----- site preview: the public site as `build` writes it, signed-in only --------------------
+
+    PREVIEW_CSP = ("default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; "
+                   "font-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'")
+
+    @app.get('/preview/')
+    @app.get('/preview/<path:rel>')
+    def preview(rel: str = ''):
+        root = svc.preview_dir
+        if not os.path.isfile(os.path.join(root, 'index.html')):
+            return redirect(url_for('site') + '#preview')
+        if rel == '' or rel.endswith('/'):
+            rel += 'index.html'
+        elif os.path.isdir(os.path.join(root, rel)):
+            return redirect(request.path + '/')
+        status = 200
+        try:
+            resp = send_from_directory(root, rel, max_age=0)
+        except NotFound:
+            resp, status = send_from_directory(root, '404.html', max_age=0), 404
+        resp.status_code = status
+        resp.headers['X-I-Mage-Preview'] = '1'
+        resp.headers['Content-Security-Policy'] = PREVIEW_CSP  # the site's own policy (inline styles allowed)
+        return resp
+
+    @app.get('/site-assets/<path:rel>')
+    def site_asset(rel: str):
+        try:
+            path = svc.site.asset_path(rel)
+        except LibraryError:
+            abort(404)
+        resp = send_from_directory(os.path.dirname(path), os.path.basename(path), max_age=0)
+        resp.headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"  # SVG: no scripts
+        return resp
 
     @app.post('/account/password')
     def account_password():

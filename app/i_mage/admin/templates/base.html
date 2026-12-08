@@ -17,6 +17,7 @@
     <a href="{{ url_for('inbox') }}" {% if page == 'inbox' %}aria-current="page"{% endif %}>Inbox <span class="count" data-count="inbox" hidden></span></a>
     <a href="{{ url_for('galleries') }}" {% if page in ('galleries', 'gallery') %}aria-current="page"{% endif %}>Galleries</a>
     <a href="{{ url_for('shares') }}" {% if page == 'shares' %}aria-current="page"{% endif %}>Shares</a>
+    <a href="{{ url_for('site') }}" {% if page == 'site' %}aria-current="page"{% endif %}>Site</a>
     <a href="{{ url_for('publish') }}" {% if page == 'publish' %}aria-current="page"{% endif %}>Publish <span class="dot" data-unpublished hidden title="Changes not published yet"></span></a>
     <a href="{{ url_for('settings') }}" {% if page == 'settings' %}aria-current="page"{% endif %}>Settings</a>
   </nav>

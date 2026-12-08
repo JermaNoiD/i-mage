@@ -36,6 +36,8 @@ from .library import LibraryError
 BUILTIN_THEMES = ('dark', 'light')
 _COLOR = re.compile(r'^(#[0-9a-fA-F]{3,8}|[a-zA-Z]+|(rgb|rgba|hsl|hsla|oklch|color)\([^;{}<>]*\))$')
 _FONT = re.compile(r'^[\w\s,\'"-]+$')
+_GENERIC_FONTS = {'serif', 'sans-serif', 'monospace', 'cursive', 'fantasy', 'system-ui', 'ui-serif', 'ui-sans-serif',
+                  'ui-monospace', 'ui-rounded', 'math', 'emoji', 'fangsong', 'inherit', 'initial', 'unset', 'default'}
 _WEIGHT = re.compile(r'^(\d{3}( \d{3})?|normal|bold)$')
 
 
@@ -96,8 +98,18 @@ class SiteConfig:
         return os.path.join(self.config_dir, 'themes', self.theme, 'theme.css')
 
     @classmethod
-    def load(cls, config_dir: str) -> 'SiteConfig':
-        path = os.path.join(config_dir, 'site.yaml')
+    def load(cls, config_dir: str, path: str | None = None, default_base_url: str = '') -> 'SiteConfig':
+        """Read <config_dir>/site.yaml (or `path`: the admin validates a draft before replacing the file).
+        default_base_url (S3_PUBLIC_URL) is the site address when site.yaml doesn't set base_url."""
+        cfg = cls._load(config_dir, path)
+        if not cfg.base_url and default_base_url:
+            from dataclasses import replace
+            cfg = replace(cfg, base_url=default_base_url.rstrip('/'))
+        return cfg
+
+    @classmethod
+    def _load(cls, config_dir: str, path: str | None) -> 'SiteConfig':
+        path = path or os.path.join(config_dir, 'site.yaml')
         if not os.path.exists(path):
             return cls(config_dir=config_dir)
         try:
@@ -145,6 +157,9 @@ class SiteConfig:
             family = str(item.get('family') or '').strip()
             if not family or not re.fullmatch(r'[\w -]+', family):
                 raise SiteConfigError(f'{path}: fonts[{i}].family must be a plain name')
+            if family.lower() in _GENERIC_FONTS:
+                raise SiteConfigError(f'{path}: fonts[{i}].family {family!r} is a built-in CSS font keyword; '
+                                      f'use the font\'s real name (e.g. "Cormorant")')
             weight = str(item.get('weight', '400')).strip()
             style = str(item.get('style', 'normal')).strip()
             if not _WEIGHT.match(weight) or style not in ('normal', 'italic'):
