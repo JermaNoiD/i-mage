@@ -15,6 +15,7 @@ accident.
 """
 from __future__ import annotations
 
+import datetime
 import os
 import re
 import unicodedata
@@ -50,8 +51,15 @@ class GallerySettings:
     cover: str = ''  # file name of the cover photo (default: first photo)
     theme: str = ''  # theme name (default: the site theme)
     watermark: bool = False  # burn the site's watermark into this gallery's photos (site and shares)
+    # lifecycle (see lifecycle.py): what happens once the gallery has run its course
+    lifecycle: str = 'default'  # default (Settings) | off | outbox | archive
+    grace_days: int | None = None  # days between expiring and being due (None: Settings)
+    archive_on: str = ''  # YYYY-MM-DD: expire on this day even if public or still shared
+    hold_until: str = ''  # YYYY-MM-DD: "Keep" in the Outbox - not due before this day
+    restored: str = ''  # YYYY-MM-DD: restored from the archive; shares that ended before don't count
 
-    FIELDS = ('title', 'description', 'visibility', 'downloads', 'sort', 'order', 'cover', 'theme', 'watermark')
+    FIELDS = ('title', 'description', 'visibility', 'downloads', 'sort', 'order', 'cover', 'theme', 'watermark',
+              'lifecycle', 'grace_days', 'archive_on', 'hold_until', 'restored')
 
     @classmethod
     def load(cls, path: str) -> 'GallerySettings':
@@ -77,9 +85,24 @@ class GallerySettings:
         if isinstance(downloads, bool):  # YAML turns yes/no into booleans
             downloads = 'yes' if downloads else 'no'
         raw = dict(raw, downloads=downloads)
+        if raw.get('lifecycle') is False:  # YAML reads a bare `off` as false
+            raw['lifecycle'] = 'off'
         watermark = raw.get('watermark', False)
         if not isinstance(watermark, bool):
             raise LibraryError(f'{path}: watermark must be true or false')
+        grace = raw.get('grace_days')
+        if grace is not None and (isinstance(grace, bool) or not isinstance(grace, int) or not 0 <= grace <= 3650):
+            raise LibraryError(f'{path}: grace_days must be a whole number of days (0-3650)')
+        def day(key):
+            value = raw.get(key)
+            if value in (None, ''):
+                return ''
+            if isinstance(value, (datetime.date, datetime.datetime)):  # YAML reads a bare 2026-12-01 as a date
+                return value.isoformat()[:10]
+            try:
+                return datetime.date.fromisoformat(str(value).strip()).isoformat()
+            except ValueError as e:
+                raise LibraryError(f'{path}: {key} must be a date like 2026-12-31, got {value!r}') from e
         return cls(
             title=str(raw.get('title') or '').strip(),
             description=str(raw.get('description') or '').strip(),
@@ -90,6 +113,11 @@ class GallerySettings:
             cover=str(raw.get('cover') or '').strip(),
             theme=str(raw.get('theme') or '').strip(),
             watermark=watermark,
+            lifecycle=choice('lifecycle', ('default', 'off', 'outbox', 'archive')),
+            grace_days=grace,
+            archive_on=day('archive_on'),
+            hold_until=day('hold_until'),
+            restored=day('restored'),
         )
 
 

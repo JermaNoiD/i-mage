@@ -7,11 +7,13 @@
   <h1 data-title>…</h1>
   <div class="head-actions">
     <a class="btn ghost" data-public-link hidden target="_blank" rel="noopener">View on site</a>
+    <a class="btn ghost" data-zip-link download>Download zip</a>
     <button class="btn primary" type="button" data-share>Share with a client</button>
   </div>
 </div>
 <div class="gallery-layout">
   <section>
+    <div class="tags-box" data-tagbar hidden></div>
     <div class="toolbar">
       <span class="muted" data-photo-count></span>
       <span class="muted hint" data-order-hint></span>
@@ -36,6 +38,18 @@
       </select><span class="hint">For shares only: the public site never offers originals.</span></label>
       <label class="check"><input type="checkbox" name="watermark"> Watermark photos</label>
       <span class="hint">Burns the site's watermark (Site → Watermark) into this gallery's photos on the site and in its shares. Downloaded originals stay unmarked.</span>
+      <fieldset class="stack lifecycle"><legend>When it expires</legend>
+        <label>Then <select name="lifecycle">
+          <option value="default">Use the default (Settings)</option>
+          <option value="outbox">Move it to the Outbox for me to decide</option>
+          <option value="archive">Archive it automatically</option>
+          <option value="off">Do nothing</option>
+        </select></label>
+        <label>Grace period (days) <input name="grace_days" type="number" min="0" max="3650" placeholder="Default"></label>
+        <label>Archive date <input name="archive_on" type="date"></label>
+        <span class="hint">A private gallery expires when its last share ends. An archive date makes any gallery expire on that day, public ones too.</span>
+        <span class="hint" data-lifecycle-status></span>
+      </fieldset>
       <div class="row end"><span class="saved muted" data-saved hidden>Saved</span><button class="btn primary" type="submit">Save</button></div>
     </form>
     <div class="card stack" data-gallery-shares></div>

@@ -1,0 +1,13 @@
+{% extends 'base.html' %}
+{% block title %}Outbox{% endblock %}
+{% block content %}
+<div class="page-head">
+  <h1>Outbox</h1>
+</div>
+<p class="muted lead">Galleries that have run their course wait here for you to decide what happens to them. A private gallery expires when its last share ends; any gallery can also have an archive date. What happens then, and after how many days, is set in Settings → Expired galleries and on each gallery.</p>
+<div class="notice warn" data-archive-note hidden>Archiving is off: mount a folder for archives into the container and set <code>ARCHIVE_DIR</code> to it. Until then, galleries set to archive automatically wait here instead.</div>
+<section class="stack" data-outbox-due><p class="muted">Loading…</p></section>
+<section class="stack" data-outbox-archiving hidden></section>
+<section class="stack" data-outbox-upcoming hidden></section>
+<section class="stack" data-outbox-archives hidden></section>
+{% endblock %}

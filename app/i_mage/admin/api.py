@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import os
+import shutil
 import time
+from datetime import date, timedelta
 
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, Response, g, jsonify, request, stream_with_context
 
 from ..app_settings import SITE_SECTIONS, AppSettings, SettingsError
 from ..auth import AuthError
 from ..curate import CurateError
-from ..formats import LABELS, PHOTO_EXTENSIONS
-from ..library import VISIBILITIES, GallerySettings, Library, LibraryError
+from ..formats import LABELS, PHOTO_EXTENSIONS, is_photo_name
+from ..library import VISIBILITIES, GallerySettings, Library, LibraryError, slugify
+from ..tags import auto_tags
 from ..shares import ShareError, now_utc, parse_expiry
 from ..site_config import SiteConfig
 
@@ -71,7 +74,8 @@ def _photo(area: str, path: str, name: str | None = None, size: int | None = Non
     info = s.previews.info(path)
     if size is None:
         size = os.stat(path).st_size
-    return {'area': area, 'rel': s.ws.rel(area, path), 'name': name or os.path.basename(path), 'size': size, **info}
+    name = name or os.path.basename(path)
+    return {'area': area, 'rel': s.ws.rel(area, path), 'name': name, 'size': size, **info, 'tags': auto_tags(info, name)}
 
 
 # ----- status ---------------------------------------------------------------------------------------
@@ -80,7 +84,7 @@ def _photo(area: str, path: str, name: str | None = None, size: int | None = Non
 def status():
     s = svc()
     return jsonify(previews=s.previews.pending(), jobs=[j.to_dict() for j in s.jobs.active()], state=s.state.get(),
-                   inbox=sum(len(b['photos']) for b in s.ws.batches()))
+                   inbox=sum(len(b['photos']) for b in s.ws.batches()), outbox=s.outbox_count())
 
 
 # ----- inbox ----------------------------------------------------------------------------------------
@@ -227,8 +231,13 @@ def gallery_get():
         gal = Library(s.cfg.library_dir).gallery(rel)
     except LibraryError as e:
         raise ApiError(str(e), 404) from e
-    shares = [_share_json(sh) for sh in s.shares.all() if sh.gallery == gal.rel]
-    return jsonify(rel=gal.rel, slug=gal.slug, title=gal.title, settings=_settings_json(gal.settings),
+    all_shares = s.shares.all()
+    shares = [_share_json(sh) for sh in all_shares if sh.gallery == gal.rel]
+    from ..lifecycle import status as lifecycle_status
+    life = lifecycle_status(gal, all_shares, s.settings.get('lifecycle.action'), s.settings.get('lifecycle.grace_days'),
+                            now_utc()).to_json()
+    return jsonify(rel=gal.rel, slug=gal.slug, title=gal.title, settings=_settings_json(gal.settings), lifecycle=life,
+                   archive_dir=bool(s.cfg.archive_dir),
                    bytes=sum(p.size for p in gal.photos),
                    photos=[_photo('library', p.path, p.name, p.size) for p in gal.photos],
                    cover=gal.cover.name if gal.cover else '', shares=shares,
@@ -243,8 +252,11 @@ def gallery_patch():
     changes = data.get('settings') or {}
     if not isinstance(changes, dict):
         raise ApiError('settings must be an object')
+    if changes.get('grace_days') == '':
+        changes['grace_days'] = None
     st = s.ws.update_gallery(rel, changes)
     s.state.touch()
+    s._outbox_cache = None
     return jsonify(settings=_settings_json(st))
 
 
@@ -449,7 +461,8 @@ def settings_get():
     return jsonify(schema=s.settings.schema(), values=s.settings.values(), site=site, site_error=site_error,
                    site_file=os.path.join(cfg.config_dir, 'site.yaml'),
                    paths={'library': cfg.library_dir, 'inbox': cfg.inbox_dir, 'trash': cfg.trash_dir,
-                          'ingest': cfg.ingest_dir, 'data': cfg.data_dir, 'config': cfg.config_dir},
+                          'ingest': cfg.ingest_dir, 'archive': cfg.archive_dir, 'data': cfg.data_dir,
+                          'config': cfg.config_dir},
                    s3={'enabled': cfg.s3_enabled, 'bucket': cfg.s3_bucket, 'prefix': cfg.s3_prefix,
                        'endpoint': cfg.s3_endpoint, 'public_url': cfg.s3_public_url})
 
@@ -586,3 +599,134 @@ def users_remove(name: str):
 @bp.get('/time')
 def server_time():  # lets the page show "x minutes ago" without trusting the browser's clock
     return jsonify(now=time.time())
+
+
+# ----- lifecycle: Outbox and archive ------------------------------------------------------------------------
+
+def _gallery_or_404(rel: str):
+    try:
+        return Library(svc().cfg.library_dir).gallery(rel)
+    except LibraryError as e:
+        raise ApiError(str(e), 404) from e
+
+
+def _end_shares(rel: str) -> int:
+    s = svc()
+    n = 0
+    for sh in s.shares.all():
+        if sh.gallery == rel and sh.active():
+            sh.revoked = now_utc().isoformat()
+            s.shares.save(sh)
+            n += 1
+    return n
+
+
+@bp.get('/outbox')
+def outbox():
+    s = svc()
+    try:
+        sts = s.lifecycle()
+        gals = {g.rel: g for g in Library(s.cfg.library_dir).galleries()}
+    except LibraryError as e:
+        raise ApiError(f'The library has a problem: {e}', 409) from e
+    def row(st):
+        g = gals.get(st.rel)
+        cover = g.cover if g else None
+        return dict(st.to_json(), photos=len(g.photos) if g else 0, bytes=sum(p.size for p in g.photos) if g else 0,
+                    visibility=g.settings.visibility if g else '',
+                    cover=_photo('library', cover.path, cover.name, cover.size) if cover else None)
+    due = [row(st) for st in sts if st.state == 'due' and s.waits_in_outbox(st)]
+    archiving = [row(st) for st in sts if st.state == 'due' and st.action == 'archive' and s.cfg.archive_dir]
+    upcoming = sorted((row(st) for st in sts if st.state in ('waiting', 'scheduled')), key=lambda r: r['due_at'])
+    from ..lifecycle import list_archives
+    return jsonify(due=due, archiving=archiving, upcoming=upcoming, archives=list_archives(s.cfg.archive_dir),
+                   archive_dir=bool(s.cfg.archive_dir), format=s.settings.get('lifecycle.format'),
+                   grace_days=s.settings.get('lifecycle.grace_days'), action=s.settings.get('lifecycle.action'))
+
+
+@bp.post('/outbox/archive')
+def outbox_archive():
+    data = body()
+    s = svc()
+    if not s.cfg.archive_dir:
+        raise ApiError('Archiving needs ARCHIVE_DIR: mount a folder for archives into the container and set it.', 409)
+    gal = _gallery_or_404(str(data.get('rel') or ''))
+    fmt = data.get('format') or s.settings.get('lifecycle.format')
+    if fmt not in ('folder', 'zip', 'tar'):
+        raise ApiError('format must be folder, zip or tar')
+    if s.archiving(gal.rel):
+        raise ApiError('That gallery is already being archived.', 409)
+    return jsonify(job=s.submit_archive(gal.rel, fmt, gal.title).to_dict())
+
+
+@bp.post('/outbox/keep')
+def outbox_keep():
+    data = body()
+    s = svc()
+    gal = _gallery_or_404(str(data.get('rel') or ''))
+    grace = gal.settings.grace_days if gal.settings.grace_days is not None else s.settings.get('lifecycle.grace_days')
+    until = (date.today() + timedelta(days=max(1, grace))).isoformat()
+    st = s.ws.update_gallery(gal.rel, {'hold_until': until})
+    s._outbox_cache = None
+    return jsonify(settings=_settings_json(st), hold_until=until)
+
+
+@bp.post('/outbox/inbox')
+def outbox_inbox():
+    data = body()
+    s = svc()
+    gal = _gallery_or_404(str(data.get('rel') or ''))
+    ended = _end_shares(gal.rel)
+    result = s.ws.delete_gallery(gal.rel, s.shares)
+    s.state.touch()
+    s._outbox_cache = None
+    return jsonify({**result, 'ended_shares': ended,
+                    'job': _republish_shares('gallery returned to the Inbox') if ended else None})
+
+
+@bp.post('/outbox/delete')
+def outbox_delete():
+    """Delete a gallery and its photos for good. The caller must repeat the gallery's path."""
+    data = body()
+    s = svc()
+    gal = _gallery_or_404(str(data.get('rel') or ''))
+    if str(data.get('confirm') or '').strip().strip('/') != gal.rel:
+        raise ApiError(f'Type the gallery\'s path ({gal.rel}) to confirm.')
+    folder = gal.path
+    for dirpath, _dirs, files in os.walk(folder):
+        if dirpath != folder and any(is_photo_name(f) for f in files) and '@eaDir' not in dirpath:
+            raise ApiError('This gallery has galleries inside it; move or delete those first.', 409)
+    ended = _end_shares(gal.rel)
+    shutil.rmtree(folder)
+    s.state.touch()
+    s._outbox_cache = None
+    return jsonify(deleted=gal.rel, photos=len(gal.photos), ended_shares=ended,
+                   job=_republish_shares('gallery deleted') if ended else None)
+
+
+@bp.post('/archive/restore')
+def archive_restore():
+    data = body()
+    s = svc()
+    if not s.cfg.archive_dir:
+        raise ApiError('ARCHIVE_DIR is not set.', 409)
+    archive_id = str(data.get('id') or '')
+    from ..lifecycle import list_archives
+    match = [m for m in list_archives(s.cfg.archive_dir) if m['id'] == archive_id]
+    if not match:
+        raise ApiError('No such archive.', 404)
+    job = s.jobs.submit('restore', f'Restore "{match[0].get("title") or match[0]["rel"]}"', ['restore', archive_id])
+    return jsonify(job=job.to_dict())
+
+
+@bp.get('/gallery/zip')
+def gallery_zip():
+    """All of a gallery's original files as one .zip, streamed (nothing is written to disk)."""
+    from ..lifecycle import zip_stream
+    gal = _gallery_or_404(_rel_arg())
+    files = [(p.name, p.path) for p in gal.photos]
+    name = (slugify(gal.title) or 'gallery') + '.zip'
+    resp = Response(stream_with_context(zip_stream(files)), mimetype='application/zip')
+    resp.headers['Content-Disposition'] = f'attachment; filename="{name}"'
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp

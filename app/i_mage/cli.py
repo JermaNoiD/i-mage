@@ -320,6 +320,39 @@ def _new_password(prompt: str = 'New password: ') -> str:
     return pw
 
 
+def cmd_archive(cfg: Config, args) -> int:
+    from .lifecycle import archive_gallery
+    from .shares import ShareStore
+    fmt = args.format
+    if not fmt:
+        from .app_settings import AppSettings
+        fmt = AppSettings(cfg.data_dir).get('lifecycle.format')
+    archive_gallery(cfg.library_dir, cfg.archive_dir, args.gallery, fmt, ShareStore(cfg.data_dir), now_utc())
+    if args.no_publish:
+        print('Not published yet: the next publish removes it from the bucket.')
+        return 0
+    if not cfg.s3_enabled:
+        return 0
+    return _publish(cfg, args, site=True)
+
+
+def cmd_restore(cfg: Config, args) -> int:
+    from datetime import date
+    from .lifecycle import restore_archive
+    restore_archive(cfg.library_dir, cfg.archive_dir, args.id, date.today())
+    return 0
+
+
+def cmd_archives(cfg: Config, args) -> int:
+    from .lifecycle import list_archives
+    items = list_archives(cfg.archive_dir)
+    for m in items:
+        print(f'{m["archived"][:10]}  {m["format"]:6} {m["photos"]:>5} photos  {m["bytes"] / 1e6:>9.1f} MB  {m["id"]}')
+    print(f'{len(items)} archived galler{"y" if len(items) == 1 else "ies"}'
+          + ('' if cfg.archive_dir else ' (ARCHIVE_DIR is not set)'))
+    return 0
+
+
 def cmd_user(cfg: Config, args) -> int:
     users = UserStore(cfg.data_dir)
     if args.user_cmd == 'list':
@@ -431,6 +464,13 @@ def main(argv: list[str] | None = None) -> int:
     p = sh.add_parser('revoke', help='stop a share now (its files are deleted on publish)')
     p.add_argument('id')
     p.add_argument('--no-publish', action='store_true')
+    p = sub.add_parser('archive', help='move a gallery into ARCHIVE_DIR (ends its shares, removes it from the site)')
+    p.add_argument('gallery', help='gallery path or slug')
+    p.add_argument('--format', choices=('folder', 'zip', 'tar'), help='default: the admin setting (folder)')
+    p.add_argument('--no-publish', action='store_true')
+    p = sub.add_parser('restore', help='put an archived gallery back in the library')
+    p.add_argument('id', help='its path inside ARCHIVE_DIR (see `archives`)')
+    sub.add_parser('archives', help='list archived galleries')
     sub.add_parser('admin', help='run the web admin (port ADMIN_PORT, default 8090)')
     us = sub.add_parser('user', help='admin accounts').add_subparsers(dest='user_cmd', required=True)
     us.add_parser('list', help='list accounts')
@@ -442,7 +482,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     commands = {'scan': cmd_scan, 'inspect': cmd_inspect, 'render': cmd_render, 'build': cmd_build,
                 'publish': cmd_publish, 'serve': cmd_serve, 'setup-bucket': cmd_setup_bucket, 'share': cmd_share,
-                'admin': cmd_admin, 'user': cmd_user}
+                'admin': cmd_admin, 'user': cmd_user, 'archive': cmd_archive, 'restore': cmd_restore,
+                'archives': cmd_archives}
     try:
         cfg = Config.from_env()
         log.debug('config: %s', cfg.describe())

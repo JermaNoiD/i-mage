@@ -7,13 +7,13 @@
 #
 # Setup:
 #   1. cp .env.sample .env, then fill in S3_KEY, S3_SECRET and PHOTOS_HOST (a name that points at this server)
-#   2. mkdir -p library ingest config
+#   2. mkdir -p library ingest archive config
 #   3. docker compose -f docker-compose-stack.yml up -d
 #   4. docker compose -f docker-compose-stack.yml run --rm i-mage setup-bucket
 #   5. docker compose -f docker-compose-stack.yml logs i-mage-admin   (the setup code), then open :8090
 x-i-mage: &i-mage
   image: ghcr.io/jermanoid/i-mage:latest
-  user: "1000:1000"  # must be able to write ./library, ./ingest and ./config
+  user: "1000:1000"  # must be able to write ./library, ./ingest, ./archive and ./config
   env_file: .env
   environment: &env
     S3_ENDPOINT: http://rustfs:9000
@@ -86,11 +86,13 @@ services:
     environment:
       <<: *env
       INGEST_DIR: /ingest
+      ARCHIVE_DIR: /archive
     ports:
       - "8090:8090"  # LAN only
     volumes:
       - ./library:/library
       - ./ingest:/ingest
+      - ./archive:/archive
       - ./config:/config
       - i-mage-data:/data
       - /etc/localtime:/etc/localtime:ro
@@ -98,6 +100,8 @@ services:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/healthz', timeout=5)"]
       interval: 60s
       timeout: 10s
+      start_period: 60s  # while starting, check every 2 s: a proxy that waits for "healthy" (Traefik
+      start_interval: 2s  # does) then routes to the admin seconds after it starts, not a minute later
 
   i-mage:
     <<: *i-mage

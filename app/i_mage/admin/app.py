@@ -63,6 +63,7 @@ class Services:
             self.previews.start()
             self.ingester.start()
             threading.Thread(target=self._maintenance, name='maintenance', daemon=True).start()
+            threading.Thread(target=self._lifecycle_loop, name='lifecycle', daemon=True).start()
 
     def all_photo_paths(self) -> list[str]:
         """Every photo the admin shows: galleries, Inbox and Trash."""
@@ -94,6 +95,65 @@ class Services:
     def _job_finished(self, job) -> None:
         if job.state == 'done' and job.kind == 'publish':
             self.state.published(job.started)
+        if job.kind in ('archive', 'restore'):
+            self._outbox_cache = None
+            if job.state == 'done' and job.kind == 'archive' and self.cfg.s3_enabled and '--no-publish' not in job.args:
+                self.state.published(job.finished)  # the archive job published the change itself
+            else:
+                self.state.touch()
+
+    # ----- gallery lifecycle (lifecycle.py) -----
+
+    _outbox_cache = None
+
+    def lifecycle(self, now=None) -> list:
+        from ..lifecycle import statuses
+        from ..shares import now_utc
+        return statuses(self.cfg.library_dir, self.shares.all(), self.settings.get('lifecycle.action'),
+                        self.settings.get('lifecycle.grace_days'), now or now_utc())
+
+    def outbox_count(self) -> int:
+        """Galleries waiting for a decision (cached for a minute: the nav asks often)."""
+        cached = self._outbox_cache
+        if cached and time.time() - cached[0] < 60:
+            return cached[1]
+        try:
+            n = sum(1 for st in self.lifecycle() if st.state == 'due' and self.waits_in_outbox(st))
+        except Exception:
+            n = 0
+        self._outbox_cache = (time.time(), n)
+        return n
+
+    def waits_in_outbox(self, st) -> bool:
+        return st.action == 'outbox' or (st.action == 'archive' and not self.cfg.archive_dir)
+
+    def archiving(self, rel: str) -> bool:
+        return any(j.kind == 'archive' and j.args[1:2] == [rel] for j in self.jobs.active())
+
+    def submit_archive(self, rel: str, fmt: str, title: str):
+        args = ['archive', rel, '--format', fmt] + ([] if self.cfg.s3_enabled else ['--no-publish'])
+        return self.jobs.submit('archive', f'Archive "{title}" ({fmt})', args)
+
+    def lifecycle_sweep(self) -> list:
+        """Archive galleries that are due and set to archive automatically. Returns the jobs started."""
+        started = []
+        if not self.cfg.archive_dir:
+            return started
+        for st in self.lifecycle():
+            if st.state == 'due' and st.action == 'archive' and not self.archiving(st.rel):
+                log.info('Archiving %s automatically (%s)', st.rel, st.reason)
+                started.append(self.submit_archive(st.rel, self.settings.get('lifecycle.format'), st.title))
+        self._outbox_cache = None
+        return started
+
+    def _lifecycle_loop(self) -> None:
+        time.sleep(120)  # let the admin settle after a start
+        while True:
+            try:
+                self.lifecycle_sweep()
+            except Exception:
+                log.exception('Lifecycle check failed')
+            time.sleep(3600)
 
 
 def create_app(cfg: Config | None = None, services: Services | None = None, start: bool = True) -> Flask:
@@ -286,6 +346,10 @@ def create_app(cfg: Config | None = None, services: Services | None = None, star
     @app.get('/publish')
     def publish():
         return render_template('publish.html', page='publish')
+
+    @app.get('/outbox')
+    def outbox():
+        return render_template('outbox.html', page='outbox')
 
     @app.get('/settings')
     def settings():

@@ -74,6 +74,12 @@ function fmtAgo(ts) {
   return new Date(ts * 1000).toLocaleDateString();
 }
 
+// Day-level lifecycle dates (archive dates, due dates) are whole days: show them without a time-zone shift.
+function fmtDay(iso) {
+  if (!iso) return 'never';
+  return new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
+}
+
 function fmtDate(iso) {
   if (!iso) return 'never';
   const d = new Date(iso);
@@ -84,6 +90,34 @@ function progressFill(pct) {
   const i = el('i');
   i.style.width = pct + '%';  // CSSOM, not a style attribute: the CSP allows no inline styles
   return i;
+}
+
+// One line about where a gallery stands in its lifecycle (gallery page, Outbox).
+function lifecycleText(st, archiveDir = true) {
+  if (!st) return '';
+  const then = st.action === 'archive' ? (archiveDir ? 'archived' : 'moved to the Outbox (ARCHIVE_DIR is not set)')
+    : 'moved to the Outbox';
+  if (st.action === 'off') return 'Expiry: off for this gallery.';
+  if (st.state === 'ok') return 'Not expiring: it has active shares or none yet, and no archive date.';
+  if (st.state === 'scheduled') return `Expires on ${fmtDay(st.expired_at)}; ${then} on ${fmtDay(st.due_at)}.`;
+  if (st.state === 'waiting') return `${st.reason} (${fmtDay(st.expired_at)}); ${then} on ${fmtDay(st.due_at)}.`;
+  return `${st.reason}: due since ${fmtDay(st.due_at)}` + (st.action === 'archive' && archiveDir ? ', archiving soon.' : '; see the Outbox.');
+}
+
+// A confirmation that needs a word typed (for things that can't be undone).
+function typedConfirm(message, expected, okLabel) {
+  return new Promise((resolve) => {
+    const input = el('input', { spellcheck: 'false', autocomplete: 'off', 'aria-label': 'Type to confirm' });
+    const ok = el('button', { class: 'btn danger', value: 'ok', disabled: true }, okLabel);
+    input.addEventListener('input', () => { ok.disabled = input.value.trim() !== expected; });
+    const d = el('dialog', { class: 'modal' },
+      el('form', { method: 'dialog', class: 'stack' },
+        el('p', { text: message }), el('label', {}, `Type ${expected} to confirm`, input),
+        el('div', { class: 'row end' }, el('button', { class: 'btn ghost', value: 'cancel' }, 'Cancel'), ok)));
+    document.body.append(d);
+    d.addEventListener('close', () => { resolve(d.returnValue === 'ok'); d.remove(); });
+    d.showModal();
+  });
 }
 
 function plural(n, one, many) { return `${n} ${n === 1 ? one : (many || one + 's')}`; }
@@ -151,6 +185,8 @@ const Status = {
       const s = await api('GET', '/api/status');
       const count = $('[data-count="inbox"]');
       if (count) { count.textContent = s.inbox; count.hidden = !s.inbox; }
+      const ob = $('[data-count="outbox"]');
+      if (ob) { ob.textContent = s.outbox; ob.hidden = !s.outbox; }
       const dot = $('[data-unpublished]');
       if (dot) dot.hidden = !s.state.unpublished;
       const act = $('[data-activity]');
@@ -189,6 +225,17 @@ class PhotoGrid {
     this.onReorder = onReorder;
     this.tiles = new Map();
     this.cover = '';
+    this.shown = [];  // the photos on screen, in screen order (after tag filters and sorting)
+    this.tagbar = null;
+    this.reorderable = true;
+  }
+
+  view(photos) { return this.tagbar ? this.tagbar.view(photos) : photos; }
+
+  // Drop photos the filters hide from the selection, so actions never touch photos you can't see.
+  prune() {
+    const ids = new Set(this.shown.map((p) => this.id(p)));
+    for (const s of [...this.selected]) if (!ids.has(s)) this.selected.delete(s);
   }
 
   id(p) { return p.area + ':' + p.rel; }
@@ -220,7 +267,7 @@ class PhotoGrid {
       if (t.dataset.longpress) { delete t.dataset.longpress; return; }
       this.click(e, p);
     });
-    t.addEventListener('dblclick', (e) => { e.preventDefault(); Lightbox.open(this.photos, p); });
+    t.addEventListener('dblclick', (e) => { e.preventDefault(); Lightbox.open(this.shown, p); });
     // Touch: press and hold a photo to select it (then plain taps add to the selection).
     let hold = null;
     const cancel = () => { clearTimeout(hold); hold = null; };
@@ -242,7 +289,7 @@ class PhotoGrid {
     t.addEventListener('contextmenu', (e) => { if (t.dataset.longpress || hold) e.preventDefault(); });
     t.addEventListener('keydown', (e) => {
       if (e.key === ' ') { e.preventDefault(); this.toggle(p, e.shiftKey); }
-      if (e.key === 'Enter') { e.preventDefault(); Lightbox.open(this.photos, p); }
+      if (e.key === 'Enter') { e.preventDefault(); Lightbox.open(this.shown, p); }
     });
     if (this.draggable) this.enableDrag(t, p);
     this.tiles.set(id, t);
@@ -252,7 +299,7 @@ class PhotoGrid {
   click(e, p) {
     const onTick = !!e.target.closest('.tick');
     if (!onTick && !this.selected.size && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
-      Lightbox.open(this.photos, p);
+      Lightbox.open(this.shown, p);
       return;
     }
     this.toggle(p, e.shiftKey);
@@ -261,7 +308,7 @@ class PhotoGrid {
   toggle(p, range) {
     const id = this.id(p);
     if (range && this.anchor) {
-      const ids = this.photos.map((x) => this.id(x));
+      const ids = this.shown.map((x) => this.id(x));
       const a = ids.indexOf(this.anchor);
       const b = ids.indexOf(id);
       if (a >= 0 && b >= 0) {
@@ -299,6 +346,7 @@ class PhotoGrid {
   enableDrag(t, p) {
     t.draggable = true;
     t.addEventListener('dragstart', (e) => {
+      if (!this.reorderable) { e.preventDefault(); return; }
       this.dragging = p;
       t.classList.add('dragging');
       e.dataTransfer.effectAllowed = 'move';
@@ -333,6 +381,100 @@ class PhotoGrid {
 
   renderInto(container, photos) {
     fill(container, ...photos.map((p) => this.tile(p)));
+  }
+}
+
+/* ----- tags: filter and sort photos by automatic tags (camera, lens, date, ...) ---------------------------- */
+
+const TAG_KINDS = [['camera', 'Camera'], ['lens', 'Lens'], ['year', 'Year'], ['month', 'Month'],
+  ['orientation', 'Shape'], ['range', 'Range'], ['format', 'Format']];
+const DATED_KINDS = new Set(['year', 'month']);
+
+function tagValue(p, kind) {
+  const t = (p.tags || []).find(([k]) => k === kind);
+  return t ? t[1] : '';
+}
+
+class TagBar {
+  /* Filters are AND across kinds and OR within one kind (Camera A or B, and Year 2026). */
+  constructor(box, { defaultSort = 'Folder order', onChange }) {
+    this.box = box;
+    this.onChange = onChange;
+    this.active = new Map();
+    this.sort = 'default';
+    this.photos = [];
+    const sorts = [['default', defaultSort], ['taken-desc', 'Newest first'], ['taken-asc', 'Oldest first'],
+      ['name', 'Name'], ['camera', 'Camera'], ['lens', 'Lens'], ['focal', 'Focal length'], ['size', 'Largest file']];
+    this.select = el('select', { 'aria-label': 'Sort photos', onchange: () => { this.sort = this.select.value; this.onChange(); } },
+      sorts.map(([v, label]) => el('option', { value: v }, label)));
+    this.summary = el('summary', { text: 'Filter by tag' });
+    this.groups = el('div', { class: 'tag-groups' });
+    this.clearBtn = el('button', { class: 'btn ghost small', type: 'button', hidden: true,
+      onclick: () => { this.active.clear(); this.render(); this.onChange(); } }, 'Clear filters');
+    this.details = el('details', { class: 'tagbar' }, this.summary, this.groups);
+    fill(box, el('div', { class: 'tagbar-row' }, el('label', { class: 'inline' }, 'Sort ', this.select), this.clearBtn), this.details);
+  }
+
+  get filtering() { return [...this.active.values()].some((s) => s.size); }
+
+  matches(p) {
+    for (const [kind, values] of this.active) {
+      if (values.size && !(p.tags || []).some(([k, v]) => k === kind && values.has(v))) return false;
+    }
+    return true;
+  }
+
+  compare(a, b) {
+    const name = a.name.localeCompare(b.name, undefined, { numeric: true });
+    const taken = (p) => String((p.exif || {}).taken || '');
+    const last = (x, y) => (!x && y ? 1 : x && !y ? -1 : 0);  // photos without the value go last
+    const by = (fa, fb, desc = false) => last(fa, fb) || (fa < fb ? -1 : fa > fb ? 1 : 0) * (desc ? -1 : 1) || name;
+    switch (this.sort) {
+      case 'taken-desc': return by(taken(a), taken(b), true);
+      case 'taken-asc': return by(taken(a), taken(b));
+      case 'name': return name;
+      case 'camera': return by(tagValue(a, 'camera'), tagValue(b, 'camera'));
+      case 'lens': return by(tagValue(a, 'lens'), tagValue(b, 'lens'));
+      case 'focal': return by((a.exif || {}).focal_length || 0, (b.exif || {}).focal_length || 0);
+      case 'size': return (b.size || 0) - (a.size || 0) || name;
+      default: return 0;
+    }
+  }
+
+  view(photos) {
+    const v = photos.filter((p) => this.matches(p));
+    return this.sort === 'default' ? v : v.slice().sort((a, b) => this.compare(a, b));
+  }
+
+  update(photos) { this.photos = photos; this.render(); }
+
+  render() {
+    const counts = new Map(TAG_KINDS.map(([k]) => [k, new Map()]));
+    for (const p of this.photos) {
+      for (const [k, v] of p.tags || []) if (counts.has(k)) counts.get(k).set(v, (counts.get(k).get(v) || 0) + 1);
+    }
+    for (const [k, values] of this.active) {  // a value no photo has any more can't stay selected
+      for (const v of [...values]) if (!counts.get(k)?.has(v)) values.delete(v);
+    }
+    const n = [...this.active.values()].reduce((t, s) => t + s.size, 0);
+    this.summary.textContent = n ? `Filter by tag (${n} on)` : 'Filter by tag';
+    this.clearBtn.hidden = !n;
+    fill(this.groups, ...TAG_KINDS.map(([kind, label]) => {
+      const values = [...counts.get(kind)];
+      if (!values.length) return null;
+      values.sort(DATED_KINDS.has(kind) ? (a, b) => b[0].localeCompare(a[0]) : (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+      const on = this.active.get(kind) || new Set();
+      return el('div', { class: 'tag-group' }, el('span', { class: 'tag-kind', text: label }),
+        values.map(([v, c]) => el('button', { type: 'button', class: 'chip' + (on.has(v) ? ' on' : ''), 'aria-pressed': String(on.has(v)),
+          onclick: () => {
+            if (!this.active.has(kind)) this.active.set(kind, new Set());
+            const s = this.active.get(kind);
+            s.has(v) ? s.delete(v) : s.add(v);
+            this.render();
+            this.onChange();
+          } }, DATED_KINDS.has(kind) && kind === 'month' ? v.slice(8) + ' ' + v.slice(0, 4) : v, el('span', { class: 'chip-count', text: String(c) }))));
+    }));
+    if (!this.groups.children.length) this.groups.append(el('p', { class: 'muted', text: 'Tags appear once previews are ready.' }));
   }
 }
 
@@ -461,7 +603,7 @@ function selectionBar(grid, { onDone, galleryRel = '', onCover } = {}) {
     if (e.key === 'Escape' && grid.selected.size && !document.querySelector('dialog[open]')) grid.clear();
     if ((e.key === 'a' && (e.metaKey || e.ctrlKey)) && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')) {
       e.preventDefault();
-      grid.selectAll(grid.photos);
+      grid.selectAll(grid.shown);
     }
   });
 }
@@ -648,24 +790,41 @@ Pages.inbox = () => {
     renderTrash(data.trash);
     const all = data.batches.flatMap((b) => b.photos);
     grid.set(all);
-    selectEverything.hidden = !all.length;
+    tagbar.update(all);
+    tagBox.hidden = !all.length;
+    render();
+    clearTimeout(pollTimer);
+    if (all.some((p) => !p.ready && !p.error)) pollTimer = setTimeout(load, 2500);
+  }
+
+  // Draws the batches through the tag filters and sort; called on every load and every filter change.
+  function render() {
+    if (!data) return;
+    const shown = [];
     if (!data.batches.length) {
       fill(batchesBox, el('div', { class: 'empty' }, 'The Inbox is empty. Upload photos or drop them in the ingest folder.'));
     } else {
-      fill(batchesBox, ...data.batches.map((b) => {
+      const sections = data.batches.map((b) => {
+        const v = grid.view(b.photos);
+        if (!v.length) return null;
+        shown.push(...v);
         const g = el('div', { class: 'grid' });
-        grid.renderInto(g, b.photos);
-        const bytes = b.photos.reduce((n, p) => n + p.size, 0);
+        grid.renderInto(g, v);
+        const bytes = v.reduce((n, p) => n + p.size, 0);
+        const count = v.length < b.photos.length ? `${v.length} of ${plural(b.photos.length, 'photo')}` : plural(v.length, 'photo');
         return el('section', { class: 'batch' },
           el('div', { class: 'batch-head' }, el('h2', { text: b.name || 'Loose in the Inbox folder' }),
-            el('span', { class: 'muted', text: `${plural(b.photos.length, 'photo')} · ${fmtBytes(bytes)}` }),
-            el('button', { class: 'btn ghost small', type: 'button', onclick: () => grid.selectAll(b.photos) }, 'Select all')),
+            el('span', { class: 'muted', text: `${count} · ${fmtBytes(bytes)}` }),
+            el('button', { class: 'btn ghost small', type: 'button', onclick: () => grid.selectAll(v) }, 'Select all')),
           g);
-      }));
+      }).filter(Boolean);
+      fill(batchesBox, ...(sections.length ? sections : [el('div', { class: 'empty' }, 'No photos match these tags.')]));
     }
+    grid.shown = shown;
+    selectEverything.hidden = !shown.length;
+    selectEverything.title = tagbar.filtering ? 'Selects the photos the filters show' : '';
+    grid.prune();
     grid.refreshSelection();
-    clearTimeout(pollTimer);
-    if (all.some((p) => !p.ready && !p.error)) pollTimer = setTimeout(load, 2500);
   }
 
   function renderIngest(ing) {
@@ -701,14 +860,17 @@ Pages.inbox = () => {
   }
 
   selectionBar(grid, { onDone: load });
-  // One button for the whole Inbox (every batch), next to the per-batch ones; it turns into "Select none".
+  const tagBox = $('[data-tagbar]');
+  const tagbar = new TagBar(tagBox, { defaultSort: 'Inbox order', onChange: render });
+  grid.tagbar = tagbar;
+  // One button for the whole Inbox (every batch, or every photo the filters show); it turns into "Select none".
   const selectEverything = $('[data-select-everything]');
   const barChange = grid.onChange;
   grid.onChange = (sel) => {
     barChange(sel);
-    selectEverything.textContent = sel.length && sel.length === grid.photos.length ? 'Select none' : 'Select all';
+    selectEverything.textContent = sel.length && sel.length === grid.shown.length ? 'Select none' : 'Select all';
   };
-  selectEverything.addEventListener('click', () => grid.selectAll(grid.photos));
+  selectEverything.addEventListener('click', () => grid.selectAll(grid.shown));
   Uploader.init({ onBatchDone: load, maxMb: () => (data ? data.max_upload_mb : 2048), formats: () => (data ? data.formats : null) });
   load();
 };
@@ -839,13 +1001,18 @@ Pages.gallery = () => {
   const form = $('[data-settings-form]');
   let current = null;
   const grid = new PhotoGrid({ draggable: true, onReorder: async (photos) => {
-    grid.renderInto($('[data-grid]'), photos);
+    if (current) current.photos = photos;
+    renderGrid();
     try {
       const r = await api('POST', '/api/gallery/order?rel=' + encodeURIComponent(rel), { names: photos.map((p) => p.name) });
       form.elements.sort.value = r.settings.sort;
       $('[data-order-hint]').textContent = 'Manual order saved.';
     } catch (e) { fail(e); load(); }
   } });
+
+  const tagBox = $('[data-tagbar]');
+  const tagbar = new TagBar(tagBox, { defaultSort: 'Gallery order', onChange: renderGrid });
+  grid.tagbar = tagbar;
 
   async function load() {
     let g;
@@ -867,18 +1034,40 @@ Pages.gallery = () => {
       fe.sort.value = g.settings.sort;
       fe.downloads.value = g.settings.downloads;
       fe.watermark.checked = !!g.settings.watermark;
+      fe.lifecycle.value = g.settings.lifecycle;
+      fe.grace_days.value = g.settings.grace_days === null ? '' : g.settings.grace_days;
+      fe.archive_on.value = g.settings.archive_on || '';
       for (const r of fe.visibility) r.checked = r.value === g.settings.visibility;
     }
     $('[data-rename-form]').elements.to.value = g.rel;
+    $('[data-zip-link]').href = '/api/gallery/zip?rel=' + encodeURIComponent(g.rel);
+    $('[data-zip-link]').hidden = !g.photos.length;
+    $('[data-lifecycle-status]').textContent = lifecycleText(g.lifecycle, g.archive_dir);
     grid.cover = g.cover;
     grid.set(g.photos);
-    $('[data-photo-count]').textContent = plural(g.photos.length, 'photo') + (g.photos.length ? ' · ' + fmtBytes(g.bytes) : '');
-    $('[data-order-hint]').textContent = g.photos.length > 1 ? 'Drag photos to reorder them.' : '';
-    if (!g.photos.length) fill($('[data-grid]'), el('div', { class: 'empty' }, 'No photos yet. Move some here from the Inbox.'));
-    else grid.renderInto($('[data-grid]'), g.photos);
-    grid.refreshSelection();
+    tagbar.update(g.photos);
+    tagBox.hidden = !g.photos.length;
+    renderGrid();
     renderShares(g.shares);
     if (g.photos.some((p) => !p.ready && !p.error)) setTimeout(load, 2500);
+  }
+
+  // The grid through the tag filters and sort. Reordering by drag only makes sense in the gallery's own order.
+  function renderGrid() {
+    const g = current;
+    if (!g) return;
+    const v = grid.view(g.photos);
+    grid.shown = v;
+    grid.reorderable = tagbar.sort === 'default';
+    const count = plural(g.photos.length, 'photo') + (g.photos.length ? ' · ' + fmtBytes(g.bytes) : '');
+    $('[data-photo-count]').textContent = v.length < g.photos.length ? `${v.length} shown of ${count}` : count;
+    $('[data-order-hint]').textContent = g.photos.length < 2 ? ''
+      : grid.reorderable ? 'Drag photos to reorder them.' : 'Sorted for viewing; choose "Gallery order" to drag photos.';
+    if (!g.photos.length) fill($('[data-grid]'), el('div', { class: 'empty' }, 'No photos yet. Move some here from the Inbox.'));
+    else if (!v.length) fill($('[data-grid]'), el('div', { class: 'empty' }, 'No photos match these tags.'));
+    else grid.renderInto($('[data-grid]'), v);
+    grid.prune();
+    grid.refreshSelection();
   }
 
   function renderShares(shares) {
@@ -897,7 +1086,9 @@ Pages.gallery = () => {
     try {
       await api('PATCH', '/api/gallery?rel=' + encodeURIComponent(rel), { settings: {
         title: fd.get('title'), description: fd.get('description'), visibility: fd.get('visibility'),
-        sort: fd.get('sort'), downloads: fd.get('downloads'), watermark: form.elements.watermark.checked } });
+        sort: fd.get('sort'), downloads: fd.get('downloads'), watermark: form.elements.watermark.checked,
+        lifecycle: fd.get('lifecycle'), archive_on: fd.get('archive_on'),
+        grace_days: fd.get('grace_days') === '' ? null : Number(fd.get('grace_days')) } });
       delete form.dataset.dirty;
       const s = $('[data-saved]');
       s.hidden = false;
@@ -931,6 +1122,106 @@ Pages.gallery = () => {
     load();
   } });
   load();
+};
+
+Pages.outbox = () => {
+  let data = null;
+  async function load() {
+    try { data = await api('GET', '/api/outbox'); } catch (e) {
+      fill($('[data-outbox-due]'), el('div', { class: 'notice error', text: e.message }));
+      return;
+    }
+    $('[data-archive-note]').hidden = data.archive_dir;
+    renderDue();
+    renderList($('[data-outbox-archiving]'), 'Archiving now', data.archiving,
+      (g) => [el('span', { class: 'muted', text: `${g.reason}; ${plural(g.photos, 'photo')} · ${fmtBytes(g.bytes)}` })]);
+    renderList($('[data-outbox-upcoming]'), 'Coming up', data.upcoming,
+      (g) => [el('span', { class: 'muted', text: lifecycleText(g, data.archive_dir) })]);
+    renderArchives();
+  }
+
+  function act(label, fn, cls = 'btn small') {
+    return el('button', { class: cls, type: 'button', onclick: async (e) => {
+      e.target.disabled = true;
+      try { await fn(); } catch (ex) { fail(ex); } finally { e.target.disabled = false; }
+    } }, label);
+  }
+
+  function renderDue() {
+    const box = $('[data-outbox-due]');
+    if (!data.due.length) {
+      fill(box, el('h2', { text: 'Waiting for you' }), el('div', { class: 'empty' }, 'Nothing waiting. Expired galleries show up here.'));
+      return;
+    }
+    fill(box, el('h2', { text: 'Waiting for you' }), el('div', { class: 'cards' }, data.due.map((g) => {
+      const fmt = el('select', { 'aria-label': 'Archive as' },
+        [['folder', 'as a folder'], ['zip', 'as a .zip'], ['tar', 'as a .tar']].map(([v, l]) => el('option', { value: v }, l)));
+      fmt.value = data.format;
+      return el('div', { class: 'card share' },
+        el('div', { class: 'top' }, el('a', { class: 'title', href: '/gallery?rel=' + encodeURIComponent(g.rel), text: g.title }),
+          el('span', { class: 'badge ' + g.visibility, text: g.visibility })),
+        el('div', { class: 'facts' }, el('span', { text: `${g.reason} (${fmtDay(g.expired_at)})` }),
+          el('span', { text: `${plural(g.photos, 'photo')} · ${fmtBytes(g.bytes)}` }), el('span', { text: g.rel })),
+        el('div', { class: 'actions' },
+          data.archive_dir ? el('span', { class: 'row' }, act('Archive', async () => {
+            const r = await api('POST', '/api/outbox/archive', { rel: g.rel, format: fmt.value });
+            toast(`Archiving "${g.title}": see Publish for progress`, 'ok');
+            if (r.job) Status.poll();
+            load();
+          }, 'btn small primary'), fmt) : null,
+          g.photos ? el('a', { class: 'btn small', href: '/api/gallery/zip?rel=' + encodeURIComponent(g.rel), download: '' }, 'Download zip') : null,
+          act('Back to the Inbox', async () => {
+            if (!(await confirmDialog(`Move the ${plural(g.photos, 'photo')} of "${g.title}" back to the Inbox and remove the gallery? Its shares end.`, 'Move to Inbox'))) return;
+            await api('POST', '/api/outbox/inbox', { rel: g.rel });
+            toast(`"${g.title}" is back in the Inbox`, 'ok');
+            load();
+          }),
+          act('Keep', async () => {
+            const r = await api('POST', '/api/outbox/keep', { rel: g.rel });
+            toast(`Kept "${g.title}" until ${fmtDay(r.hold_until)}`, 'ok');
+            load();
+          }),
+          act('Delete…', async () => {
+            if (!(await typedConfirm(`Delete "${g.title}" and its ${plural(g.photos, 'photo')} for good? This can't be undone.`, g.rel, 'Delete forever'))) return;
+            await api('POST', '/api/outbox/delete', { rel: g.rel, confirm: g.rel });
+            toast(`Deleted "${g.title}"`, 'ok');
+            load();
+          }, 'btn small danger')));
+    })));
+  }
+
+  function renderList(box, title, rows, extra) {
+    box.hidden = !rows.length;
+    if (!rows.length) return;
+    fill(box, el('h2', { text: title }), el('div', { class: 'list' }, rows.map((g) =>
+      el('div', { class: 'strip' }, el('a', { href: '/gallery?rel=' + encodeURIComponent(g.rel), text: g.title }), ...extra(g)))));
+  }
+
+  function renderArchives() {
+    const box = $('[data-outbox-archives]');
+    box.hidden = !data.archive_dir;
+    if (!data.archive_dir) return;
+    fill(box, el('h2', { text: 'Archived' }),
+      data.archives.length ? el('div', { class: 'list' }, data.archives.map((m) =>
+        el('div', { class: 'strip' },
+          el('span', { class: 'grow' }, el('strong', { text: m.title || m.rel }), ' ',
+            el('span', { class: 'muted', text: `${fmtDate(m.archived)} · ${m.format} · ${plural(m.photos, 'photo')} · ${fmtBytes(m.bytes)} · ${m.id}` })),
+          act('Restore', async () => {
+            if (!(await confirmDialog(`Put "${m.title || m.rel}" back in the library? It comes back with its old settings; its shares stay ended.`, 'Restore'))) return;
+            await api('POST', '/api/archive/restore', { id: m.id });
+            toast(`Restoring "${m.title || m.rel}": see Publish for progress`, 'ok');
+            Status.poll();
+          }))))
+        : el('p', { class: 'muted', text: 'Nothing archived yet.' }));
+  }
+
+  load();
+  let running = 0;  // reload when an archive or restore job finishes, not on every status poll
+  Status.listeners.push((st) => {
+    const n = (st.jobs || []).filter((j) => j.kind === 'archive' || j.kind === 'restore').length;
+    if (n < running && data) load();
+    running = n;
+  });
 };
 
 Pages.shares = () => {
@@ -1033,7 +1324,7 @@ Pages.settings = () => {
       ...s.fields.map((f) => field(f, r.values[f.key])))));
     const p = r.paths;
     fill($('[data-paths]'), kv([['Library', p.library], ['Inbox', p.inbox], ['Trash', p.trash], ['Ingest folder', p.ingest || '(off)'],
-      ['App data', p.data], ['Config', p.config]]));
+      ['Archive folder', p.archive || '(off: set ARCHIVE_DIR)'], ['App data', p.data], ['Config', p.config]]));
   }
 
   function kv(rows) {

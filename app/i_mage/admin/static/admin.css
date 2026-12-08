@@ -127,6 +127,27 @@ fieldset.radios label { flex-direction: row; align-items: center; gap: .5rem; co
 .batch-head { display: flex; align-items: baseline; gap: .75rem; flex-wrap: wrap; margin-bottom: .6rem; }
 .batch-head h2 { margin: 0; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; }
+/* tag filters and sort (Inbox, gallery) */
+.tags-box { margin: 0 0 1rem; }
+.tagbar-row { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
+.tagbar-row .inline { display: inline-flex; align-items: center; gap: .4rem; font-weight: 400; }
+.tagbar { margin-top: .5rem; }
+.tagbar summary { cursor: pointer; color: var(--muted); }
+.tag-groups { display: grid; gap: .45rem; margin-top: .6rem; }
+.tag-group { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; }
+.tag-kind { color: var(--muted); font-size: .8rem; min-width: 4.5rem; }
+.chip { font: inherit; font-size: .82rem; color: var(--text); background: var(--panel-2); border: 1px solid var(--line);
+  border-radius: 99px; padding: .2rem .6rem; cursor: pointer; display: inline-flex; align-items: center; gap: .4rem; }
+.chip:hover { border-color: var(--accent); }
+.chip.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.chip-count { opacity: .65; font-size: .75rem; }
+/* fieldsets default to min-width: min-content, so a long <option> pushed this one out of the sidebar */
+fieldset.lifecycle { border: 1px solid var(--line); border-radius: var(--radius); padding: .6rem .8rem .8rem; margin: 0;
+  min-width: 0; max-width: 100%; }
+fieldset.lifecycle legend { color: var(--muted); font-size: .9rem; padding: 0 .3rem; }
+fieldset.lifecycle select, fieldset.lifecycle input { width: 100%; }
+[data-outbox-due], [data-outbox-archiving], [data-outbox-upcoming], [data-outbox-archives] { margin-bottom: 1.5rem; }
+@media (pointer: coarse) { .chip { padding: .4rem .75rem; } }
 .tile { position: relative; aspect-ratio: 1 / 1; background: var(--panel); border-radius: 6px; overflow: hidden; cursor: pointer;
   border: 2px solid transparent; user-select: none; -webkit-user-select: none; }
 .tile img { width: 100%; height: 100%; object-fit: contain; display: block; background: #08090a; }
@@ -179,6 +200,9 @@ fieldset.radios label { flex-direction: row; align-items: center; gap: .5rem; co
 .saved { font-size: .85rem; }
 details.danger-zone summary { cursor: pointer; color: var(--muted); }
 details.danger-zone[open] summary { margin-bottom: .5rem; }
+/* <details> ignores the .stack gap: space and size its two actions explicitly */
+details.danger-zone .btn { width: 100%; justify-content: center; }
+details.danger-zone [data-delete-gallery] { margin-top: 1.25rem; }
 @media (max-width: 900px) {
   .gallery-layout { grid-template-columns: 1fr; }
   .side { position: static; }

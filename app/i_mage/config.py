@@ -87,6 +87,7 @@ class Config:
     inbox_dir: str = ''  # new photos waiting to be sorted into galleries (default <library>/_inbox)
     trash_dir: str = ''  # deleted photos, until the trash is emptied (default <library>/_trash)
     ingest_dir: str = ''  # watched drop folder; '' = off
+    archive_dir: str = ''  # where expired galleries are archived; '' = archiving off (Outbox only)
     admin_bind: str = '0.0.0.0'
     admin_port: int = 8090
     admin_threads: int = 8
@@ -130,6 +131,7 @@ class Config:
             inbox_dir=os.getenv('INBOX_DIR', '').strip(),
             trash_dir=os.getenv('TRASH_DIR', '').strip(),
             ingest_dir=os.getenv('INGEST_DIR', '').strip(),
+            archive_dir=os.getenv('ARCHIVE_DIR', '').strip(),
             admin_bind=os.getenv('ADMIN_BIND', '0.0.0.0').strip() or '0.0.0.0',
             admin_port=_int('ADMIN_PORT', 8090, 1, 65535),
             admin_threads=_int('ADMIN_THREADS', 8, 2, 64),
@@ -142,4 +144,5 @@ class Config:
         return (f'library={self.library_dir} data={self.data_dir} widths={",".join(map(str, self.rendition_widths))} '
                 f'tile={self.tile_size} quality={self.jpeg_quality}/{self.tile_quality} workers={self.render_workers} '
                 f'config={self.config_dir} s3={"s3://" + self.s3_bucket + "/" + self.s3_prefix if self.s3_enabled else "off"} '
-                f'secret={"set" if self.s3_secret else "unset"} inbox={self.inbox_dir} ingest={self.ingest_dir or "off"}')
+                f'secret={"set" if self.s3_secret else "unset"} inbox={self.inbox_dir} ingest={self.ingest_dir or "off"} '
+                f'archive={self.archive_dir or "off"}')

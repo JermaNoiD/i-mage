@@ -42,7 +42,7 @@ mkdir i-mage && cd i-mage
 curl -fsSLo docker-compose.yml https://raw.githubusercontent.com/JermaNoiD/i-mage/main/deploy/docker-compose-stack.yml
 curl -fsSLo .env https://raw.githubusercontent.com/JermaNoiD/i-mage/main/deploy/.env.sample
 # edit .env: S3_KEY, S3_SECRET (they also become RustFS's admin login) and PHOTOS_HOST
-mkdir -p library ingest config
+mkdir -p library ingest archive config
 docker compose up -d
 docker compose run --rm i-mage setup-bucket       # once
 docker compose logs i-mage-admin                  # the first-time setup code; the admin is on port 8090
@@ -72,8 +72,8 @@ gallery public and press **Publish**.
 
 ```sh
 docker run -d --name i-mage-admin --restart unless-stopped -p 8090:8090 \
-  -v /photos/library:/library -v /photos/ingest:/ingest -v /photos/i-mage-config:/config -v i-mage-data:/data \
-  -e INGEST_DIR=/ingest -e S3_ENDPOINT=http://192.168.1.10:9000 -e S3_BUCKET=photos \
+  -v /photos/library:/library -v /photos/ingest:/ingest -v /photos/archive:/archive -v /photos/i-mage-config:/config \
+  -v i-mage-data:/data -e INGEST_DIR=/ingest -e ARCHIVE_DIR=/archive -e S3_ENDPOINT=http://192.168.1.10:9000 -e S3_BUCKET=photos \
   -e S3_PUBLIC_URL=http://192.168.1.10:8080 --env-file .env \
   ghcr.io/jermanoid/i-mage:latest admin
 docker logs i-mage-admin                          # the first-time setup code
@@ -186,8 +186,15 @@ means a stranger on your network can't claim the admin before you do. Forgot you
 - **Inbox**: new photos land here first, in `_inbox/` inside the library. The gallery scan skips that
   folder, so nothing in the Inbox is ever published. Upload by dragging photos onto the page, or drop
   them in the ingest folder. Photos already in the library are recognised by content and skipped. Select
-  photos (click the circle, shift-click for a range, ⌘/Ctrl-A for all; on a phone, press and hold) to move
-  them into a gallery or delete them.
+  photos (click the circle, shift-click for a range, ⌘/Ctrl-A or **Select all** for everything shown; on a
+  phone, press and hold) to move them into a gallery or delete them.
+- **Tags, filters and sorting** (Inbox and gallery pages): every photo is tagged automatically from what's
+  already in it: camera, lens, year, month, shape (landscape, portrait, square, panorama), HDR or SDR, and
+  file format. Tags are only used in the admin; they're never written into your files or shown on the
+  site. Click tags to filter: tags of the same kind add to the filter ("Camera A or Camera B"), different
+  kinds narrow it ("and taken in 2026"). Select all and the selection actions only touch the photos the
+  filter shows, so "filter by camera, Select all, Move" files exactly those. Sort by date, name, camera,
+  lens, focal length or file size. A gallery can only be reordered by dragging in its own order.
 - **Ingest folder** (`INGEST_DIR`): checked every 30 seconds. A file is only taken once it has stopped
   changing, so a copy in progress is never picked up half-written. It is moved into the Inbox by default;
   Settings can switch that to copy instead. Anything that isn't a supported photo (raws included) is left
@@ -207,8 +214,20 @@ means a stranger on your network can't claim the admin before you do. Forgot you
   `site.yaml` (the previous version is kept as `site.yaml.bak`) and is checked exactly like a build, so a
   bad colour or a missing file is refused with a message. If `site.yaml` was edited by hand after the page
   loaded, the save stops instead of overwriting it. Comments in a hand-written `site.yaml` are not kept.
-- **Settings**: Inbox and ingest options, S3 publishing (the bucket and the number of parallel uploads) and
-  accounts.
+- **Outbox and archive**: galleries that have run their course. A private gallery expires when its last
+  share ends (expired or revoked); any gallery, public ones too, can also be given an **archive date**. After a
+  **grace period** (7 days by default) it is due, and then, as set in Settings → Expired galleries and
+  overridable per gallery, it either waits in the **Outbox** for you or is **archived automatically**. In the
+  Outbox you can archive it (as a folder, a .zip or a .tar), download it as a zip, send its photos back
+  to the Inbox, keep it for another grace period, or delete it for good (you type its name to confirm).
+  Archiving ends its shares, moves its files to `ARCHIVE_DIR/<year>/<gallery>` with an `archive.json`
+  describing it, and publishes so it leaves the bucket. The files only leave the library after the
+  archive has been checked. **Restore** puts it back (under a new name if the old one is taken) with its
+  settings; its old shares stay ended and its clock starts over. Every gallery page also has a **Download
+  zip** of its originals. On the command line: `archive <gallery> [--format zip]`, `archives`,
+  `restore <id>`.
+- **Settings**: Inbox and ingest options, S3 publishing (the bucket and the number of parallel uploads),
+  expired galleries and accounts.
 
 The admin's own pages show small HDR previews (stored in `/data/previews/`). Sign-in uses a hashed
 password (scrypt), a signed HttpOnly cookie, CSRF protection on every change and throttling of failed
@@ -365,6 +384,7 @@ an `<img>` (never a canvas), because browsers only render HDR in images.
 | `PUBLISH_WORKERS` | `16` | Parallel uploads (1-64). The admin's Settings → S3 publishing overrides it for jobs it starts. |
 | `INBOX_DIR` / `TRASH_DIR` | `<library>/_inbox` / `<library>/_trash` | Admin: new and deleted photos. Same disk as the library, so moves are instant. |
 | `INGEST_DIR` | (off) | Admin: a drop folder to watch |
+| `ARCHIVE_DIR` | (off) | Where expired galleries are archived. Without it they wait in the Outbox. |
 | `ADMIN_PORT` / `ADMIN_BIND` | `8090` / `0.0.0.0` | |
 | `ADMIN_COOKIE_SECURE` | `false` | `true` when the admin is only reached over HTTPS |
 | `ADMIN_TRUST_PROXY` | `false` | `true` behind one reverse proxy (uses its X-Forwarded-For/-Proto) |

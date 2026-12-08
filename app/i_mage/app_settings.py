@@ -132,7 +132,7 @@ SITE_SHARES = Section('site-shares', 'Share defaults', 'site.yaml', (
 ))
 SITE_WATERMARK = Section('site-watermark', 'Watermark', 'site.yaml', (
     Field('watermark.image', 'Watermark image', 'asset', '',
-          'A PNG or WebP logo (transparent background is best). Empty: the loading-screen logo. Turn the watermark '
+          'A PNG or WebP logo (transparent background is best). Default is the site logo. Turn the watermark '
           'on per gallery, in its settings.'),
     Field('watermark.color', 'Colour', 'choice', 'auto',
           choices=(('auto', 'Automatic (black or white, whichever stands out)'), ('white', 'White'), ('black', 'Black'))),
@@ -153,7 +153,22 @@ PUBLISH = Section('publish', 'S3 publishing', 'admin', (
           'comes from PUBLISH_WORKERS.', min=1, max=64),
 ))
 
-SECTIONS: tuple[Section, ...] = (INBOX, PUBLISH)
+LIFECYCLE = Section('lifecycle', 'Expired galleries', 'admin', (
+    Field('lifecycle.action', 'When a gallery expires', 'choice', 'outbox',
+          'A private gallery expires when its last share ends; any gallery can also be given an archive date. '
+          'Each gallery can override this.',
+          choices=(('outbox', 'Move it to the Outbox for me to decide'),
+                   ('archive', 'Archive it automatically (needs ARCHIVE_DIR)'),
+                   ('off', 'Do nothing'))),
+    Field('lifecycle.grace_days', 'Grace period (days)', 'int', 7,
+          'How long after expiring before it is moved or archived, so a share that ran out by accident can '
+          'still be extended.', min=0, max=3650),
+    Field('lifecycle.format', 'Archive as', 'choice', 'folder',
+          'Folder: the photos as plain files. Zip or tar: one file per gallery (not compressed: photos '
+          'don\'t shrink).', choices=(('folder', 'A folder'), ('zip', 'A .zip file'), ('tar', 'A .tar file'))),
+))
+
+SECTIONS: tuple[Section, ...] = (INBOX, PUBLISH, LIFECYCLE)
 FIELDS: dict[str, Field] = {f.key: f for s in SECTIONS for f in s.fields}
 
 
