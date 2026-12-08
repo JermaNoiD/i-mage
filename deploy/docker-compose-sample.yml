@@ -1,31 +1,27 @@
-# I-Mage on the NAS host.
+# I-Mage with Docker Compose (plain HTTP).
 #
-#   i-mage-admin  the web admin (LAN only: never port-forward it). The public site is the bucket, served
-#                 by Traefik (see traefik-photos-labels.yml), so nothing here is exposed to the internet.
-#                 First run: `docker compose logs i-mage-admin` shows the setup code.
-#   i-mage        the same image as a run-and-exit job, for cron or one-off commands:
+#   i-mage-admin  the web admin on http://<server>:8090. Keep it on your own network: don't forward this port
+#                 on your router. First run: `docker compose logs i-mage-admin` shows the setup code.
+#   i-mage        the same image as a run-and-exit job, for one-off commands or cron:
 #
-#   docker compose -f deploy/docker-compose-sample.yml run --rm i-mage scan
-#   docker compose -f deploy/docker-compose-sample.yml run --rm i-mage setup-bucket   # once
-#   docker compose -f deploy/docker-compose-sample.yml run --rm i-mage publish        # e.g. daily from cron
+#     docker compose run --rm i-mage setup-bucket   # once: create the bucket, allow public reads (never listing)
+#     docker compose run --rm i-mage publish        # e.g. daily from cron, so expired shares are removed on time
 #
-# S3_KEY / S3_SECRET come from a .env file beside this one (never commit it):
-#   S3_KEY=...
-#   S3_SECRET=...
+# The public site is static files in an S3 bucket (RustFS, MinIO, AWS …). The admin uploads to S3_ENDPOINT;
+# visitors use S3_PUBLIC_URL. Whatever serves that address must answer `/gallery/` with
+# `/gallery/index.html` (RustFS and MinIO don't do this by themselves): see "Serving the public site" in the
+# README. deploy/traefik-photos-*.yml are ready-made examples if you use Traefik; add HTTPS there.
+#
+# S3 credentials: copy .env.sample to .env next to this file and fill it in (never commit .env).
 x-i-mage: &i-mage
-  image: ghcr.io/jermanoid/i-mage:latest  # or pin a version, e.g. :0.2.1
-  # build: ..  # to build from this checkout instead
-  user: "1024:100"  # owner of the library/config/data folders on the NAS
+  image: ghcr.io/jermanoid/i-mage:latest  # or pin a version, e.g. :0.3.0
+  user: "1000:1000"  # a user that owns the library, config and data folders on the host
+  env_file: .env  # S3_KEY, S3_SECRET
   environment: &env
-    S3_ENDPOINT: http://rustfs:9000
+    S3_ENDPOINT: http://192.168.1.10:9000  # your S3 server, as this container reaches it
     S3_BUCKET: photos
-    S3_PUBLIC_URL: https://photos.example.com  # the site's public address (can differ from S3_ENDPOINT)
-    S3_KEY: ${S3_KEY:?set S3_KEY in .env}
-    S3_SECRET: ${S3_SECRET:?set S3_SECRET in .env}
-    RENDITION_WIDTHS: "400,800,1200,1600,2400,3200"
-    TILE_SIZE: "512"
-    RENDER_WORKERS: "2"  # ~2 GB of RAM per worker for 100 MP photos
-  networks: [proxy]
+    S3_PUBLIC_URL: http://192.168.1.10:8080  # where visitors open the site (can differ from S3_ENDPOINT)
+    RENDER_WORKERS: "2"  # about 2 GB of RAM per worker for 100 MP photos
 
 services:
   i-mage-admin:
@@ -36,7 +32,7 @@ services:
       <<: *env
       INGEST_DIR: /ingest
     ports:
-      - "8090:8090"  # LAN only: don't forward this port on your router
+      - "8090:8090"  # LAN only
     volumes:
       - /path/to/photos/library:/library  # read-write: the admin moves photos and writes gallery.yaml
       - /path/to/photos/ingest:/ingest  # drop folder (optional)
@@ -50,12 +46,15 @@ services:
 
   i-mage:
     <<: *i-mage
-    profiles: [jobs]  # not started by `up`; use `run --rm i-mage <command>`
+    profiles: [jobs]  # not started by `up`; use `docker compose run --rm i-mage <command>`
     volumes:
       - /path/to/photos/library:/library:ro
       - /path/to/i-mage/config:/config:ro
       - /path/to/i-mage/data:/data
 
-networks:
-  proxy:
-    external: true  # the network RustFS is on
+# If your S3 server runs in Docker on this host, you can join its network instead of using its IP address:
+#   add `networks: [s3]` to x-i-mage, set S3_ENDPOINT to http://<container name>:9000, and declare:
+# networks:
+#   s3:
+#     external: true
+#     name: <the network your S3 container is on>

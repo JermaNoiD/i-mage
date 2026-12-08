@@ -1,11 +1,87 @@
 # I-Mage
 
-Self-hosted photo hosting that keeps HDR. Galleries, thumbnails and zoom tiles stay HDR. The full
-plan also covers encrypted client shares and raw culling.
+Self-hosted photo hosting that keeps HDR. You get a public gallery site, encrypted client shares and a web
+admin. The site is plain static files in an S3 bucket, so no app server faces the internet.
 
-Most hosting tools resize the SDR part of an HDR JPEG and throw away its **gain map** (the hidden second
-image that tells HDR screens how much brighter each area should be). Their thumbnails come out flat.
-I-Mage resizes the photo and its gain map together, so every size keeps HDR.
+**HDR at every size.** Most hosting tools resize the SDR part of an HDR JPEG and throw away its **gain
+map** (the hidden second image that tells HDR screens how much brighter each area should be), so their
+thumbnails come out flat. I-Mage resizes the photo and its gain map together, so every size keeps HDR.
+
+**Big photos are rendered in blocks.** Besides a few whole-photo sizes for the grid and the viewer, every
+photo is cut into 512-pixel tiles at several zoom levels (a deep-zoom pyramid, like map apps use). The
+viewer fetches only the tiles that are on screen at the current zoom. Why:
+
+- A 100 MP photo is tens of megabytes as a file and hundreds of megabytes once a browser decodes it. Phones
+  limit how large an image they will decode, and quietly show a blurry, downscaled copy instead. A screen
+  full of tiles is only a few megapixels at any zoom, so a phone shows full detail without running out of
+  memory.
+- Zooming to 100% downloads just the part you are looking at, not the whole file, so it starts fast on any
+  connection.
+- Every tile is its own gain-map JPEG, so HDR holds at every zoom level.
+- Tiles never change once written, so browsers and caches keep them forever. Republishing uploads only
+  what changed.
+
+## Install with Docker
+
+The image is published for amd64 and arm64 as **`ghcr.io/jermanoid/i-mage`**: tags `latest`, each
+version (e.g. `0.2.1`) and each git commit. You don't need to build anything.
+
+```sh
+docker pull ghcr.io/jermanoid/i-mage:latest
+```
+
+You also need an S3 bucket for the public site: RustFS, MinIO, AWS S3 or similar, with an access key that
+can write to it.
+
+**With Docker Compose (recommended):**
+
+```sh
+mkdir i-mage && cd i-mage
+curl -fsSLo docker-compose.yml https://raw.githubusercontent.com/JermaNoiD/i-mage/main/deploy/docker-compose-sample.yml
+curl -fsSLo .env https://raw.githubusercontent.com/JermaNoiD/i-mage/main/deploy/.env.sample
+# edit .env: S3_KEY and S3_SECRET
+# edit docker-compose.yml: S3_ENDPOINT, S3_BUCKET, S3_PUBLIC_URL, the user, the /path/to/... folders
+docker compose up -d                              # starts the web admin on port 8090
+docker compose logs i-mage-admin                  # the first-time setup code
+docker compose run --rm i-mage setup-bucket       # once: create the bucket, allow public reads (never listing)
+```
+
+Open `http://<server>:8090`, enter the setup code and create your account. Then add photos, make a
+gallery public and press **Publish**.
+
+**With `docker run`:**
+
+```sh
+docker run -d --name i-mage-admin --restart unless-stopped -p 8090:8090 \
+  -v /photos/library:/library -v /photos/ingest:/ingest -v /photos/i-mage-config:/config -v i-mage-data:/data \
+  -e INGEST_DIR=/ingest -e S3_ENDPOINT=http://192.168.1.10:9000 -e S3_BUCKET=photos \
+  -e S3_PUBLIC_URL=http://192.168.1.10:8080 --env-file .env \
+  ghcr.io/jermanoid/i-mage:latest admin
+docker logs i-mage-admin                          # the first-time setup code
+```
+
+`.env` holds `S3_KEY` and `S3_SECRET` (see [`deploy/.env.sample`](deploy/.env.sample)).
+
+The container runs as an unprivileged user (uid 1000 unless you set `user:`). That user must be able to
+write to the library, config and data folders.
+
+## Serving the public site
+
+`publish` uploads the site to the bucket. Visitors then open it at `S3_PUBLIC_URL`, or `base_url` in
+`site.yaml`. Whatever answers at that address must do two things:
+
+1. Serve the bucket's files with anonymous GET (`setup-bucket` sets that policy; listing stays off).
+2. Answer a folder address with its `index.html`: `/portfolio/` → `/portfolio/index.html`. S3 servers don't
+   do this by themselves (RustFS and MinIO don't serve S3 "website" settings), so the home page would load
+   but gallery links would fail.
+
+Any reverse proxy can do both. [`deploy/`](deploy/) has ready-made Traefik examples, which also add HTTPS
+headers, a strict Content Security Policy, the site's own 404 page, and GET/HEAD only:
+
+- `traefik-photos-labels.yml`: the route as labels on an existing RustFS container.
+- `traefik-photos-file.yml`: the same route for Traefik's file provider. Point it at the S3 container
+  directly (for example `http://rustfs:9000`), never at the public S3 hostname. Traefik would otherwise
+  send the request back to itself as the photos address and loop until the proxy falls over.
 
 ## Photo formats
 
@@ -18,28 +94,26 @@ I-Mage resizes the photo and its gain map together, so every size keeps HDR.
 | TIFF | `.tif` `.tiff` | Published in SDR (8-bit; 16-bit files are reduced) |
 
 Every format is published as JPEG renditions that keep the original's colour profile and orientation.
-Camera details show in the viewer, just as for JPEGs. The originals stay as they are: a client share that allows downloads hands out the exact file you
-uploaded, in its own format. Raw camera files (3FR, CR3, DNG, …) are not supported. Export JPEGs from your
-editor instead.
+Camera details show in the viewer, just as for JPEGs. The originals stay as they are: a client share that
+allows downloads hands out the exact file you uploaded, in its own format. Raw camera files (3FR, CR3,
+DNG, …) are not supported. Export JPEGs from your editor instead.
 
 A file's contents must match its extension, so a renamed or unsupported file is refused with a clear
 message.
 
-## Status
-
-Built so far:
+## What's included
 
 - **Library**: plain folders. Every folder of photos is a gallery, set up with an optional `gallery.yaml`.
-- **Renditions**: each photo at several widths, so the browser can pick a sharp size for the screen. Also
-  a deep-zoom tile pyramid. Every file keeps the original's gain map, colour profile and HDR settings.
+- **Renditions**: each photo at several widths, so the browser picks a sharp size for the screen, plus the
+  deep-zoom tiles. Every file keeps the original's gain map, colour profile and HDR settings.
 - **Public site**: a static site built from the public galleries only. It has a justified photo grid, a
-  full-screen viewer with deep zoom down to 100%, CSS themes and a fade-in loading screen. It is published
-  to a RustFS/S3 bucket and served by Traefik, so no app server is exposed.
-- **Encrypted client shares**: a private link per client gallery. It is end-to-end encrypted, with
+  full-screen viewer with deep zoom down to 100%, CSS themes, a fade-in loading screen and optional
+  watermarks.
+- **Encrypted client shares**: a private link per client gallery. It is end-to-end encrypted, with an
   optional password, expiry and original downloads. See [Client shares](#client-shares).
-- **Web admin**: sign-in, browser upload and a watched ingest folder, an Inbox, galleries, shares and
-  publishing, all from the browser. See [Web admin](#web-admin).
-- **Command line** and **Docker image**.
+- **Web admin**: sign-in, browser upload and a watched ingest folder, an Inbox, galleries, shares, site
+  settings and publishing. See [Web admin](#web-admin).
+- **Command line** for scripting and cron.
 
 Still to come: raw culling, and the round trip with your editing apps.
 
@@ -66,57 +140,14 @@ sort: name               # name | taken | manual
 order: [first.jpg, second.jpg]   # used with sort: manual
 cover: first.jpg
 theme: ''                # theme name (default: the site theme)
+watermark: false         # burn the site's watermark into this gallery's photos
 ```
 
 Folders named `@eaDir`, `#recycle`, or starting with `.` or `_` are skipped. Photo titles and captions
 come from the photo's own metadata (`dc:title` and `dc:description`, as written by Lightroom, Capture One
 and similar apps).
 
-## Commands
-
-The image is published for amd64 and arm64 as `ghcr.io/jermanoid/i-mage` (tags `latest`, the
-version, e.g. `0.2.0`, and the git commit). The examples below use a local build (`i-mage:dev`); either works.
-
-```sh
-docker build -f dockerfile -t i-mage:dev .
-I="docker run --rm -v /photos/library:/library:ro -v /photos/i-mage-config:/config:ro -v i-mage-data:/data i-mage:dev"
-$I scan                  # galleries, visibility, photo counts
-$I inspect /library/portfolio/Scotland_0213.jpg
-$I render                # renditions for every photo (only new or changed ones)
-$I build                 # the public site into /data/site
-docker run --rm -p 127.0.0.1:8080:8080 -v i-mage-data:/data i-mage:dev serve   # preview it
-$I setup-bucket          # once: create the bucket, allow anonymous reads (never listing)
-$I publish --dry-run     # what would change in the bucket
-$I publish
-```
-
-`build` and `publish` render whatever is missing first. They upload only what changed, and delete what the
-site no longer holds: a gallery switched to private disappears on the next publish. They refuse to prune
-a folder or bucket prefix that doesn't carry I-Mage's `.i-mage-site` marker, so a wrong `S3_BUCKET`
-can't wipe another bucket. The site never touches `shares/`; that folder belongs to the client shares.
-
-Run `publish` on a schedule (for example daily from cron) so expired shares are removed on time.
-
-A full sample setup is in [`deploy/`](deploy/):
-
-- `docker-compose-sample.yml`: the web admin and the publisher job.
-- `traefik-photos-labels.yml`: the `photos.<domain>` route, as labels for the existing `rustfs` container.
-- `traefik-photos-file.yml`: the same route for Traefik's file provider. Point it at the RustFS container
-  (`http://rustfs:9000`), never at the public S3 hostname: Traefik would send the request back to itself
-  as `photos.<domain>` and loop until the proxy falls over.
-
-The route only passes GET and HEAD. It maps `/gallery/` to `index.html` and shows the site's 404 page for
-missing files. It also adds a strict Content Security Policy and strips the S3 headers.
-
 ## Web admin
-
-```sh
-docker run -d --name i-mage-admin -p 8090:8090 \
-  -v /photos/library:/library -v /photos/ingest:/ingest -v /photos/i-mage-config:/config -v i-mage-data:/data \
-  -e INGEST_DIR=/ingest -e S3_ENDPOINT=… -e S3_BUCKET=… -e S3_KEY=… -e S3_SECRET=… \
-  i-mage:dev admin
-docker logs i-mage-admin          # the first-time setup code
-```
 
 Keep the admin on your own network. Don't port-forward it; the public site is the bucket. The library
 mount must be **read-write**, because the admin moves photos and writes `gallery.yaml`. Mount `/config`
@@ -131,38 +162,63 @@ means a stranger on your network can't claim the admin before you do. Forgot you
 - **Inbox**: new photos land here first, in `_inbox/` inside the library. The gallery scan skips that
   folder, so nothing in the Inbox is ever published. Upload by dragging photos onto the page, or drop
   them in the ingest folder. Photos already in the library are recognised by content and skipped. Select
-  photos (click the circle, shift-click for a range, ⌘/Ctrl-A for all) to move them into a gallery or
-  delete them.
+  photos (click the circle, shift-click for a range, ⌘/Ctrl-A for all; on a phone, press and hold) to move
+  them into a gallery or delete them.
 - **Ingest folder** (`INGEST_DIR`): checked every 30 seconds. A file is only taken once it has stopped
   changing, so a copy in progress is never picked up half-written. It is moved into the Inbox by default;
   Settings can switch that to copy instead. Anything that isn't a supported photo (raws included) is left
   where it is.
-- **Galleries**: create, rename (shares follow), set title, description, public/private, order and the
-  original-download default, drag to reorder, pick a cover. Removing a gallery sends its photos back to
-  the Inbox. Nothing is deleted.
+- **Galleries**: create, rename (shares follow), set title, description, public/private, order, the
+  original-download default and the watermark, drag to reorder, pick a cover. Removing a gallery sends its
+  photos back to the Inbox. Nothing is deleted.
 - **Trash**: deleted photos go to `_trash/` in the library until you empty it from the Inbox page.
 - **Shares**: create, copy the link, edit (title, expiry, downloads, password) and revoke. Changes are
   uploaded right away.
 - **Publish**: one button renders new photos and uploads the site and the shares, with progress and a
   log. A dot on *Publish* means there are changes that aren't live yet.
-- **Site**: title, address, footer, theme, custom CSS, fonts, logo, the loading screen and the share
-  defaults. A live sample shows the loading screen as you edit. **Preview** builds the real site with the
-  saved settings and opens it inside the admin, before anything is published. Saving writes `site.yaml`
-  (the previous version is kept as `site.yaml.bak`) and is checked exactly like a build, so a bad colour
-  or a missing file is refused with a message. If `site.yaml` was edited by hand after the page loaded, the
-  save stops instead of overwriting it. Comments in a hand-written `site.yaml` are not kept.
+- **Site**: title, address, footer, theme, custom CSS, fonts, logo, the loading screen, the share defaults
+  and the watermark, with live samples of the loading screen and the watermark. **Preview** builds the real
+  site with the saved settings and opens it inside the admin, before anything is published. Saving writes
+  `site.yaml` (the previous version is kept as `site.yaml.bak`) and is checked exactly like a build, so a
+  bad colour or a missing file is refused with a message. If `site.yaml` was edited by hand after the page
+  loaded, the save stops instead of overwriting it. Comments in a hand-written `site.yaml` are not kept.
 - **Settings**: Inbox and ingest options and accounts.
 
 The admin's own pages show small HDR previews (stored in `/data/previews/`). Sign-in uses a hashed
 password (scrypt), a signed HttpOnly cookie, CSRF protection on every change and throttling of failed
-sign-ins. If you reach the admin over HTTPS (for example through Traefik, LAN-only), set
+sign-ins. If you put the admin behind an HTTPS reverse proxy (still LAN-only), set
 `ADMIN_COOKIE_SECURE=true`, plus `ADMIN_TRUST_PROXY=true` so it sees the real client address.
+
+## Command line
+
+Everything the admin does is also a command. With Compose, use `docker compose run --rm i-mage <command>`;
+with plain Docker:
+
+```sh
+I="docker run --rm -v /photos/library:/library:ro -v /photos/i-mage-config:/config:ro -v i-mage-data:/data \
+   -e S3_ENDPOINT=… -e S3_BUCKET=… --env-file .env ghcr.io/jermanoid/i-mage:latest"
+$I scan                  # galleries, visibility, photo counts
+$I inspect /library/portfolio/Scotland_0213.jpg
+$I render                # renditions for every photo (only new or changed ones)
+$I build                 # the public site into /data/site
+docker run --rm -p 127.0.0.1:8080:8080 -v i-mage-data:/data ghcr.io/jermanoid/i-mage:latest serve   # preview it locally
+$I setup-bucket          # once: create the bucket, allow anonymous reads (never listing)
+$I publish --dry-run     # what would change in the bucket
+$I publish
+```
+
+`build` and `publish` render whatever is missing first. They upload only what changed, and delete what the
+site no longer holds: a gallery switched to private disappears on the next publish. They refuse to prune
+a folder or bucket prefix that doesn't carry I-Mage's `.i-mage-site` marker, so a wrong `S3_BUCKET`
+can't wipe another bucket. The site never touches `shares/`; that folder belongs to the client shares.
+
+Run `publish` on a schedule (for example daily from cron) so expired shares are removed on time.
 
 ## Client shares
 
 ```sh
 $I share create clients/smith-wedding                     # prints the link
-docker run --rm -it … i-mage:dev share create clients/smith-wedding --password --expires 2027-01-31 --downloads no
+docker run --rm -it … ghcr.io/jermanoid/i-mage:latest share create clients/smith-wedding --password --expires 2027-01-31 --downloads no
 $I share list                                             # --all includes expired and revoked
 $I share link <id>                                        # the link again
 $I share update <id> --expires 14d                        # also --downloads, --password, --no-password, --title, --gallery
@@ -172,8 +228,8 @@ $I share revoke <id>                                      # deleted from the buc
 A share link looks like `https://photos.example.com/shares/<id>/#k=<key>`. Everything is encrypted
 before upload (AES-256-GCM): the photos, the zoom tiles, the originals, and even the title, captions,
 EXIF and file names. The key is the part after `#`. Browsers never send that part to a server, so the
-bucket, Traefik and their logs never see it. The browser decrypts everything locally, and the photos still
-show in HDR.
+bucket, any proxy and their logs never see it. The browser decrypts everything locally, and the photos
+still show in HDR.
 
 - **Password** (optional, prompted or `SHARE_PASSWORD`): the link alone no longer opens the gallery.
   The link and the password are both needed, so a leaked link can't be brute-forced on its own.
@@ -225,11 +281,28 @@ loading:                               # the fade-in screen; false turns it off
 shares:
   downloads: true                      # default: clients may download originals
   expires_days: 30                     # default share lifetime (0 = never)
+watermark:                             # how it looks; each gallery turns it on
+  image: logo.png                      # PNG/WebP (default: the loading-screen logo)
+  color: auto                          # auto | white | black
+  opacity: 15                          # percent
+  size: 20                             # logo width, % of the photo's shorter side
+  spacing: 1                           # gap between logos, in logo widths
+  angle: -30
 ```
 
 A theme is a set of CSS variables: colours, fonts, page margin, photo gap and row height. Copy
 `app/i_mage/site/themes/dark.css` to start your own. Every setting is validated, so a typo or an unsafe
 value stops the build with a message instead of shipping a broken site.
+
+**Watermark:** turn it on per gallery (the gallery's settings in the admin, or `watermark: true` in its
+`gallery.yaml`). Your logo is repeated in a faint, angled pattern across the whole photo. Each logo is
+white or black: fixed, or `auto`, which picks whichever stands out against the photo under it. The mark is
+burned into the image files, at full resolution, before the thumbnails, display sizes and zoom tiles are
+made from it. Opening an image URL directly does not get around it. HDR is kept. Shares of a watermarked
+gallery are watermarked too; downloaded originals are not. The Site page shows a sample on one of your
+photos. The logo must be a PNG or WebP (a transparent background works best); SVG logos only work on the
+loading screen. Changing the logo or any setting makes new image files on the next publish, and the old
+ones are removed from the bucket.
 
 **Viewer:** use arrow keys, swipe or the side buttons to move between photos. Double-click or
 double-tap, scroll, pinch, or press `1` to zoom to 100%; `0` fits the photo again. Press `i` for details
@@ -247,11 +320,11 @@ an `<img>` (never a canvas), because browsers only render HDR in images.
 | `TILE_SIZE` | `512` | Zoom tile size |
 | `JPEG_QUALITY` / `TILE_QUALITY` | `90` / `85` | |
 | `RENDER_WORKERS` | `2` | Each 100 MP photo needs about 2 GB of RAM while rendering. |
-| `S3_ENDPOINT` | | For example `http://rustfs:9000` |
+| `S3_ENDPOINT` | | Where the admin uploads, e.g. `http://192.168.1.10:9000` |
 | `S3_BUCKET` / `S3_PREFIX` | / empty | Where the site goes. Give it its own bucket or prefix. |
 | `S3_KEY` / `S3_SECRET` | | Credentials with write access to that bucket |
 | `S3_REGION` | `us-east-1` | |
-| `S3_PUBLIC_URL` | | Where visitors reach the site, when it isn't the S3 address. Example: upload to `https://s3.test.com`, publish as `https://phototest.test.com`. Used for share links and link previews. `base_url` in `site.yaml` (Site → Address) overrides it. |
+| `S3_PUBLIC_URL` | | Where visitors reach the site, when it isn't the S3 address. Example: upload to `http://s3.lan:9000`, publish as `https://photos.example.com`. Used for share links and link previews. `base_url` in `site.yaml` (Site → Address) overrides it. |
 | `PUBLISH_WORKERS` | `16` | Parallel uploads |
 | `INBOX_DIR` / `TRASH_DIR` | `<library>/_inbox` / `<library>/_trash` | Admin: new and deleted photos. Same disk as the library, so moves are instant. |
 | `INGEST_DIR` | (off) | Admin: a drop folder to watch |
@@ -265,6 +338,14 @@ Renditions are written to `/data/renditions/<content hash>/` and published under
 the library. File names and folder paths of the originals aren't published either.
 
 ## Development
+
+Build the image from a checkout instead of pulling it:
+
+```sh
+docker build -f dockerfile -t i-mage:dev .
+```
+
+Run the tests:
 
 ```sh
 python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt

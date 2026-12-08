@@ -45,8 +45,9 @@ class GallerySettings:
     order: tuple[str, ...] = ()  # manual order (file names); unlisted photos follow by name
     cover: str = ''  # file name of the cover photo (default: first photo)
     theme: str = ''  # theme name (default: the site theme)
+    watermark: bool = False  # burn the site's watermark into this gallery's photos (site and shares)
 
-    FIELDS = ('title', 'description', 'visibility', 'downloads', 'sort', 'order', 'cover', 'theme')
+    FIELDS = ('title', 'description', 'visibility', 'downloads', 'sort', 'order', 'cover', 'theme', 'watermark')
 
     @classmethod
     def load(cls, path: str) -> 'GallerySettings':
@@ -72,6 +73,9 @@ class GallerySettings:
         if isinstance(downloads, bool):  # YAML turns yes/no into booleans
             downloads = 'yes' if downloads else 'no'
         raw = dict(raw, downloads=downloads)
+        watermark = raw.get('watermark', False)
+        if not isinstance(watermark, bool):
+            raise LibraryError(f'{path}: watermark must be true or false')
         return cls(
             title=str(raw.get('title') or '').strip(),
             description=str(raw.get('description') or '').strip(),
@@ -81,6 +85,7 @@ class GallerySettings:
             order=tuple(order),
             cover=str(raw.get('cover') or '').strip(),
             theme=str(raw.get('theme') or '').strip(),
+            watermark=watermark,
         )
 
 

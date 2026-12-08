@@ -27,7 +27,7 @@ def test_site_state_defaults(api, cfg):
     r = api.get('/api/site')
     assert r['values']['title'] == 'Photos' and r['values']['theme'] == 'dark' and r['values']['loading.hold'] == 1.2
     assert r['themes'] == ['dark', 'light'] and r['writable'] and r['version'] == 'none' and r['error'] == ''
-    assert [s['id'] for s in r['schema']] == ['site-general', 'site-look', 'site-loading', 'site-shares']
+    assert [s['id'] for s in r['schema']] == ['site-general', 'site-look', 'site-loading', 'site-shares', 'site-watermark']
     assert not os.path.exists(os.path.join(cfg.config_dir, 'site.yaml'))
 
 

@@ -25,6 +25,11 @@
         </div>
         <span class="hint">Roughly how it looks; Preview shows the real thing.</span>
       </section>
+      <section class="card stack" id="watermark-preview">
+        <h2>Watermark preview</h2>
+        <img class="wm-sample" alt="Watermark sample" data-wm-sample hidden>
+        <p class="hint" data-wm-msg>Loading…</p>
+      </section>
       <section class="card stack" id="fonts">
         <h2>Fonts</h2>
         <p class="hint">Upload font files (WOFF2 is best), then name the family. Use the family in the loading screen or in your theme/CSS.</p>
@@ -36,7 +41,7 @@
       </section>
       <section class="card stack" id="images">
         <h2>Images</h2>
-        <p class="hint">Logos for the loading screen (SVG, PNG, WebP, JPEG, GIF, AVIF).</p>
+        <p class="hint">Logos for the loading screen (SVG, PNG, WebP, JPEG, GIF, AVIF) and the watermark (PNG or WebP).</p>
         <div class="asset-grid" data-images></div>
         <label class="btn small ghost upload-btn">Upload image<input type="file" accept=".svg,.png,.webp,.jpg,.jpeg,.gif,.avif" data-upload-image hidden></label>
       </section>

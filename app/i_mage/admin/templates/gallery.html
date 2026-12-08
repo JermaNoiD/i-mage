@@ -33,6 +33,8 @@
       <label>Client downloads of originals <select name="downloads">
         <option value="default">Site default</option><option value="yes">Allowed</option><option value="no">Not allowed</option>
       </select><span class="hint">For shares only: the public site never offers originals.</span></label>
+      <label class="check"><input type="checkbox" name="watermark"> Watermark photos</label>
+      <span class="hint">Burns the site's watermark (Site → Watermark) into this gallery's photos on the site and in its shares. Downloaded originals stay unmarked.</span>
       <div class="row end"><span class="saved muted" data-saved hidden>Saved</span><button class="btn primary" type="submit">Save</button></div>
     </form>
     <div class="card stack" data-gallery-shares></div>

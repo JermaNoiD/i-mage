@@ -130,7 +130,20 @@ SITE_SHARES = Section('site-shares', 'Share defaults', 'site.yaml', (
           'The default; each gallery and each share can override it.'),
     Field('shares.expires_days', 'Shares expire after (days)', 'int', 30, '0 = never.', min=0, max=3650),
 ))
-SITE_SECTIONS: tuple[Section, ...] = (SITE_GENERAL, SITE_LOOK, SITE_LOADING, SITE_SHARES)
+SITE_WATERMARK = Section('site-watermark', 'Watermark', 'site.yaml', (
+    Field('watermark.image', 'Watermark image', 'asset', '',
+          'A PNG or WebP logo (transparent background is best). Empty: the loading-screen logo. Turn the watermark '
+          'on per gallery, in its settings.'),
+    Field('watermark.color', 'Colour', 'choice', 'auto',
+          choices=(('auto', 'Automatic (black or white, whichever stands out)'), ('white', 'White'), ('black', 'Black'))),
+    Field('watermark.opacity', 'Strength (%)', 'int', 15, 'How visible the mark is. 10-20 is faint but readable.',
+          min=2, max=60),
+    Field('watermark.size', 'Size (%)', 'int', 20, "Logo width, as a percentage of the photo's shorter side.",
+          min=5, max=80),
+    Field('watermark.spacing', 'Spacing', 'number', 1.0, 'Gap between logos, in logo widths.', min=0, max=5),
+    Field('watermark.angle', 'Angle (°)', 'int', -30, min=-90, max=90),
+))
+SITE_SECTIONS: tuple[Section, ...] = (SITE_GENERAL, SITE_LOOK, SITE_LOADING, SITE_SHARES, SITE_WATERMARK)
 SITE_FIELDS: dict[str, Field] = {f.key: f for s in SITE_SECTIONS for f in s.fields}
 
 SECTIONS: tuple[Section, ...] = (INBOX,)

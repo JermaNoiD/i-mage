@@ -853,6 +853,7 @@ Pages.gallery = () => {
       fe.description.value = g.settings.description;
       fe.sort.value = g.settings.sort;
       fe.downloads.value = g.settings.downloads;
+      fe.watermark.checked = !!g.settings.watermark;
       for (const r of fe.visibility) r.checked = r.value === g.settings.visibility;
     }
     $('[data-rename-form]').elements.to.value = g.rel;
@@ -883,7 +884,7 @@ Pages.gallery = () => {
     try {
       await api('PATCH', '/api/gallery?rel=' + encodeURIComponent(rel), { settings: {
         title: fd.get('title'), description: fd.get('description'), visibility: fd.get('visibility'),
-        sort: fd.get('sort'), downloads: fd.get('downloads') } });
+        sort: fd.get('sort'), downloads: fd.get('downloads'), watermark: form.elements.watermark.checked } });
       delete form.dataset.dirty;
       const s = $('[data-saved]');
       s.hidden = false;
@@ -1224,6 +1225,27 @@ Pages.site = () => {
     $('[data-intro-text]').textContent = v['loading.enabled'] ? (v['loading.text'] || (empty ? '(nothing to show: add a text or logo)' : '')) : 'Turned off';
   }
 
+  // ----- watermark sample (saved settings, on one of your photos) -----
+  function wmSample() {
+    const img = $('[data-wm-sample]');
+    const msg = $('[data-wm-msg]');
+    const url = '/api/site/watermark-sample?t=' + Date.now();
+    msg.textContent = 'Loading…';
+    img.onload = () => {
+      img.hidden = false;
+      msg.textContent = dirty ? 'Shows the saved settings: save to update it.' : 'On one of your photos, with the saved settings. The site applies it at full resolution.';
+    };
+    img.onerror = async () => {
+      img.hidden = true;
+      try {
+        const r = await fetch(url, { credentials: 'same-origin' });
+        const body = await r.json();
+        msg.textContent = body.error || 'Could not make a sample.';
+      } catch (e) { msg.textContent = 'Could not make a sample.'; }
+    };
+    img.src = url;
+  }
+
   // ----- load / save -----
   function render() {
     $('[data-site-file]').textContent = state.file;
@@ -1246,6 +1268,7 @@ Pages.site = () => {
     $('[data-savebar]').hidden = true;
     sample();
     renderPreview();
+    wmSample();
   }
 
   async function load() {

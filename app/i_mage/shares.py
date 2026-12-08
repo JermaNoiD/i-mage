@@ -250,8 +250,9 @@ class ShareBuilder:
             key = f'{base}o/{name}.bin'  # an extension: the proxy treats extension-less paths as folders
             objects[key] = EncObj(key, 'application/octet-stream', IMMUTABLE, keys=keys, logical=logical, **kw)
 
+        wm = self.sb.watermark_for(gallery)
         for photo in gallery.photos:
-            e = self.sb._photo_entry(photo, ids)
+            e = self.sb._photo_entry(photo, ids, wm)
             m = e['manifest']
             ck = self.sb.publish_folder(e['key'], m)[2:-1]  # r/<ck>/ -> <ck>
             folder = self.sb.store.folder(e['key'])
@@ -268,8 +269,8 @@ class ShareBuilder:
                 size = os.path.getsize(photo.path)
                 chunks = max(1, -(-size // CHUNK))
                 for i in range(chunks):
-                    add(f'o/{e["key"]}/{i}', path=photo.path, offset=i * CHUNK, length=min(CHUNK, size - i * CHUNK))
-                entry['o'] = {'n': photo.name, 's': size, 'k': e['key'], 'c': chunks, 'm': mime_of(photo.name)}
+                    add(f'o/{e["content_key"]}/{i}', path=photo.path, offset=i * CHUNK, length=min(CHUNK, size - i * CHUNK))
+                entry['o'] = {'n': photo.name, 's': size, 'k': e['content_key'], 'c': chunks, 'm': mime_of(photo.name)}
             photos.append(entry)
         site = self.sb.site
         index = {

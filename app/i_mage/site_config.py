@@ -22,6 +22,13 @@
   shares:                                    # encrypted client shares
     downloads: true                          # default for "may clients download originals?"
     expires_days: 30                         # default share lifetime; 0 = never expires
+  watermark:                                 # look of the watermark; each gallery turns it on (gallery.yaml)
+    image: logo.png                          # PNG/WebP in assets (default: the loading-screen logo)
+    color: auto                              # auto (black or white, whichever stands out) | white | black
+    opacity: 15                              # percent
+    size: 20                                 # logo width, percent of the photo's shorter side
+    spacing: 1                               # gap between logos, in logo widths
+    angle: -30
 """
 from __future__ import annotations
 
@@ -32,6 +39,7 @@ from dataclasses import dataclass, field
 import yaml
 
 from .library import LibraryError
+from .watermark import COLORS as WM_COLORS, RASTER_EXTS, Watermark, WatermarkError, check_logo
 
 BUILTIN_THEMES = ('dark', 'light')
 _COLOR = re.compile(r'^(#[0-9a-fA-F]{3,8}|[a-zA-Z]+|(rgb|rgba|hsl|hsla|oklch|color)\([^;{}<>]*\))$')
@@ -73,6 +81,17 @@ class ShareDefaults:
 
 
 @dataclass(frozen=True)
+class WatermarkSettings:
+    """How the watermark looks (each gallery turns it on in its own settings)."""
+    image: str = ''  # file in assets/ (PNG/WebP); empty = the loading-screen logo
+    color: str = 'auto'  # auto | white | black
+    opacity: int = 15  # percent
+    size: int = 20  # stamp width, percent of the photo's shorter side
+    spacing: float = 1.0  # gap between stamps, in stamp widths
+    angle: int = -30
+
+
+@dataclass(frozen=True)
 class SiteConfig:
     title: str = 'Photos'
     description: str = ''
@@ -84,10 +103,25 @@ class SiteConfig:
     fonts: tuple[Font, ...] = ()
     loading: Loading = field(default_factory=Loading)
     shares: ShareDefaults = field(default_factory=ShareDefaults)
+    watermark: WatermarkSettings = field(default_factory=lambda: WatermarkSettings())
     config_dir: str = ''
 
     FIELDS = ('title', 'description', 'base_url', 'theme', 'custom_css', 'footer', 'show_exif', 'fonts', 'loading',
-              'shares')
+              'shares', 'watermark')
+
+    def watermark_spec(self) -> Watermark:
+        """The watermark for galleries that turn it on: its own image, else the loading-screen logo."""
+        rel = self.watermark.image or self.loading.logo
+        if not rel:
+            raise SiteConfigError('a gallery has the watermark on, but there is no logo: upload a PNG or WebP under '
+                                  'Site → Images and pick it as the watermark image')
+        path = self.asset(rel)
+        try:
+            check_logo(path)
+        except WatermarkError as e:
+            raise SiteConfigError(f'watermark image {rel}: {e}') from e
+        w = self.watermark
+        return Watermark(path, w.color, w.opacity, w.size, w.spacing, w.angle)
 
     def asset(self, rel: str) -> str:
         return os.path.join(self.config_dir, 'assets', rel)
@@ -214,13 +248,34 @@ class SiteConfig:
         expires_days = sraw.get('expires_days', 30)
         if isinstance(expires_days, bool) or not isinstance(expires_days, int) or not 0 <= expires_days <= 3650:
             raise SiteConfigError(f'{path}: shares.expires_days must be a whole number of days (0 = never)')
+        wraw = raw.get('watermark') or {}
+        if not isinstance(wraw, dict):
+            raise SiteConfigError(f'{path}: watermark must be a set of key: value pairs')
+        _known(f'{path} watermark', wraw, ('image', 'color', 'opacity', 'size', 'spacing', 'angle'))
+        wm_image = rel_file('watermark.image', str(wraw.get('image') or '').strip(), 'assets')
+        if wm_image and not wm_image.lower().endswith(RASTER_EXTS):
+            raise SiteConfigError(f'{path}: watermark.image must be a PNG, WebP, JPEG, GIF or AVIF (not SVG)')
+        wm_color = str(wraw.get('color', 'auto')).strip().lower()
+        if wm_color not in WM_COLORS:
+            raise SiteConfigError(f'{path}: watermark.color must be auto, white or black')
+
+        def wm_num(key, default, lo, hi, kind=int):
+            value = wraw.get(key, default)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or (kind is int and value != int(value)):
+                raise SiteConfigError(f'{path}: watermark.{key} must be a {"whole " if kind is int else ""}number')
+            if not lo <= value <= hi:
+                raise SiteConfigError(f'{path}: watermark.{key} must be between {lo} and {hi}')
+            return kind(value)
+        watermark = WatermarkSettings(image=wm_image, color=wm_color, opacity=wm_num('opacity', 15, 2, 60),
+                                      size=wm_num('size', 20, 5, 80), spacing=wm_num('spacing', 1.0, 0, 5, float),
+                                      angle=wm_num('angle', -30, -90, 90))
         show_exif = raw.get('show_exif', True)
         if not isinstance(show_exif, bool):
             raise SiteConfigError(f'{path}: show_exif must be true or false')
         return cls(title=text('title', 'Photos') or 'Photos', description=text('description'), base_url=base_url,
                    theme=theme, custom_css=rel_file('custom_css', text('custom_css'), ''), footer=text('footer'),
                    show_exif=show_exif, fonts=tuple(fonts), loading=loading,
-                   shares=ShareDefaults(share_downloads, expires_days), config_dir=config_dir)
+                   shares=ShareDefaults(share_downloads, expires_days), watermark=watermark, config_dir=config_dir)
 
 
 def _known(where: str, raw: dict, allowed) -> None:

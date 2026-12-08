@@ -76,15 +76,19 @@ def cmd_inspect(cfg: Config, args) -> int:
     return status
 
 
-def _render_one(path: str, key: str, data_dir: str, settings: Settings, force: bool) -> tuple[str, str, bool, float]:
+def _render_one(path: str, key: str, data_dir: str, settings: Settings, force: bool,
+                watermark=None) -> tuple[str, str, bool, float]:
     t = time.time()
-    _key, _manifest, fresh = RenditionStore(data_dir, settings).ensure(path, key=key, force=force)
-    return path, key, fresh, time.time() - t
+    folder, _manifest, fresh = RenditionStore(data_dir, settings).ensure(path, key=key, force=force, watermark=watermark)
+    return path, folder, fresh, time.time() - t
 
 
-def render_photos(cfg: Config, paths: list[str], settings: Settings, workers: int, force: bool = False,
+def render_photos(cfg: Config, paths, settings: Settings, workers: int, force: bool = False,
                   quiet_up_to_date: bool = False) -> int:
-    """Render renditions for paths in a process pool; returns the number that failed."""
+    """Render renditions in a process pool; returns the number that failed. `paths` is a list of photo paths,
+    or a {path: watermark or None} dict (watermarked galleries get their marked variant)."""
+    marks = paths if isinstance(paths, dict) else dict.fromkeys(paths)
+    paths = list(marks)
     store = RenditionStore(cfg.data_dir, settings)
     keys = {}
     failed = 0
@@ -94,7 +98,7 @@ def render_photos(cfg: Config, paths: list[str], settings: Settings, workers: in
         except OSError as e:
             failed += 1
             print(f'FAILED {p}: {e}')
-    todo = [p for p in paths if p in keys and (force or not store.is_current(keys[p]))]
+    todo = [p for p in paths if p in keys and (force or not store.is_current(store.variant(keys[p], marks[p])))]
     skipped = len(keys) - len(todo)
     if quiet_up_to_date and not todo and not failed:
         return 0
@@ -103,7 +107,7 @@ def render_photos(cfg: Config, paths: list[str], settings: Settings, workers: in
     t0 = time.time()
     if todo:
         with ProcessPoolExecutor(max_workers=workers) as pool:
-            futures = {pool.submit(_render_one, p, keys[p], cfg.data_dir, settings, force): p for p in todo}
+            futures = {pool.submit(_render_one, p, keys[p], cfg.data_dir, settings, force, marks[p]): p for p in todo}
             for fut in as_completed(futures):
                 done += 1
                 try:
@@ -121,7 +125,8 @@ def render_photos(cfg: Config, paths: list[str], settings: Settings, workers: in
 def cmd_render(cfg: Config, args) -> int:
     lib = Library(cfg.library_dir)
     galleries = [lib.gallery(ref) for ref in args.galleries] if args.galleries else lib.galleries()
-    photos = [p.path for g in galleries for p in g.photos]
+    site_cfg = SiteConfig.load(cfg.config_dir, default_base_url=cfg.s3_public_url)
+    photos = SiteBuilder(site_cfg, lib, RenditionStore(cfg.data_dir, _settings(cfg))).render_jobs(galleries)
     print(f'{len(photos)} photos in {len(galleries)} galleries')
     failed = render_photos(cfg, photos, _settings(cfg, tiles=not args.no_tiles), args.workers or cfg.render_workers,
                            force=args.force)
@@ -137,13 +142,16 @@ def _build(cfg: Config, args, site: bool = True, shares: bool = True) -> tuple[d
     galleries = builder.public_galleries() if site else []
     active = [s for s in share_builder.store.all() if s.active()] if shares else []
     shared = list(share_builder.galleries(active).values())
-    photos = list(dict.fromkeys(p.path for g in galleries + shared for p in g.photos))
+    photos = builder.render_jobs(galleries + shared)  # {path: watermark or None}
     parts = []
     if site:
         parts.append(f'{len(galleries)} public galleries')
     if shares:
         parts.append(f'{len(active)} active shares')
     print(f'Site "{site_cfg.title}": {", ".join(parts)}, {len(photos)} photos to publish')
+    marked = sum(1 for wm in photos.values() if wm is not None)
+    if marked:
+        print(f'{marked} of them watermarked')
     if render_photos(cfg, photos, settings, getattr(args, 'workers', 0) or cfg.render_workers, quiet_up_to_date=True):
         print('Some photos failed to render: not publishing a site with holes in it.', file=sys.stderr)
         return None

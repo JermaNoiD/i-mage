@@ -512,6 +512,39 @@ def site_asset_delete():
     return jsonify(assets=s.site.assets())
 
 
+@bp.get('/site/watermark-sample')
+def site_watermark_sample():
+    """One of your photos with the SAVED watermark settings burned in (an SDR JPEG, about 1200 px), so the
+    Site page can show the look without a publish. Prefers a photo from a gallery that has it turned on."""
+    import io
+
+    from flask import Response
+    from PIL import Image
+
+    s = svc()
+    try:
+        wm = SiteConfig.load(s.cfg.config_dir).watermark_spec()
+    except LibraryError as e:
+        raise ApiError(str(e)) from e
+    galleries = s.ws.library.galleries()
+    candidates = [p.path for g in galleries if g.settings.watermark for p in g.photos] + \
+                 [p.path for g in galleries for p in g.photos]
+    for path in candidates[:200]:
+        key = s.previews._cached_key(path)
+        m = s.previews.store.manifest(key) if key else None
+        if not m:
+            continue
+        widths = sorted(w['width'] for w in m['widths'])
+        width = next((w for w in widths if w >= 1200), widths[-1])
+        with Image.open(os.path.join(s.previews.store.folder(key), f'w{width}.jpg')) as im:
+            img = im.convert('RGB')
+        wm.apply(img)
+        out = io.BytesIO()
+        img.save(out, 'JPEG', quality=88)
+        return Response(out.getvalue(), mimetype='image/jpeg', headers={'Cache-Control': 'no-store'})
+    raise ApiError('No photo to show it on yet: add photos to a gallery first.')
+
+
 @bp.post('/site/preview')
 def site_preview():
     body()

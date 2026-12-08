@@ -8,6 +8,9 @@ keep HDR. Output folder (one per photo, keyed by content hash and pipeline setti
   tiles/<level>/<col>_<row>.jpg   Deep Zoom layout: level max = full resolution, each lower level halves
 
 Renditions carry no EXIF (they get published); the manifest keeps the non-private camera fields.
+
+A watermarked gallery gets its own folder per photo, <key>-wm<fingerprint>/, with the mark burned into the
+full-resolution image before anything is scaled (watermark.py); the unmarked folder stays as it is.
 """
 from __future__ import annotations
 
@@ -26,6 +29,7 @@ from PIL import ExifTags, Image
 from . import __version__
 from . import formats  # noqa: F401  (registers the HEIF opener for exif_summary)
 from .gainmap import Decoded, scaled
+from .watermark import Watermark
 
 PIPELINE = 1  # bump when output changes, so cached renditions are rebuilt
 
@@ -125,11 +129,13 @@ def _summarize(exif) -> dict:
     return out
 
 
-def render_photo(path: str, out_dir: str, settings: Settings, progress=None) -> dict:
+def render_photo(path: str, out_dir: str, settings: Settings, progress=None, watermark: Watermark | None = None) -> dict:
     """Render all renditions of one photo into out_dir (atomically: built in a temp dir, then swapped in)."""
     with open(path, 'rb') as f:
         data = f.read()
     dec = Decoded(data)
+    if watermark is not None:
+        watermark.apply(dec.base)
     width, height = dec.size
     parent = os.path.dirname(out_dir.rstrip('/')) or '.'
     os.makedirs(parent, exist_ok=True)
@@ -155,6 +161,7 @@ def render_photo(path: str, out_dir: str, settings: Settings, progress=None) -> 
             'widths': widths,
             'tiles': {'size': settings.tile_size, 'format': 'jpg', 'levels': levels} if levels else None,
             'exif': exif_summary(data),
+            'watermark': watermark.fingerprint() if watermark is not None else None,
         }
         with open(os.path.join(work, 'manifest.json'), 'w') as f:
             json.dump(manifest, f, indent=1)
@@ -273,6 +280,11 @@ class RenditionStore:
         self._save_keys()
         return key
 
+    @staticmethod
+    def variant(key: str, watermark: Watermark | None) -> str:
+        """The rendition folder name for a photo, with or without a watermark."""
+        return f'{key}-wm{watermark.fingerprint()}' if watermark is not None else key
+
     def folder(self, key: str) -> str:
         return os.path.join(self.root, key)
 
@@ -287,9 +299,11 @@ class RenditionStore:
         m = self.manifest(key)
         return bool(m and m.get('pipeline') == self.settings.fingerprint())
 
-    def ensure(self, path: str, key: str | None = None, force: bool = False, progress=None) -> tuple[str, dict, bool]:
-        """(key, manifest, rendered_now). Renders only when missing, outdated or forced."""
-        key = key or content_key(path)
-        if not force and self.is_current(key):
-            return key, self.manifest(key) or {}, False
-        return key, render_photo(path, self.folder(key), self.settings, progress), True
+    def ensure(self, path: str, key: str | None = None, force: bool = False, progress=None,
+               watermark: Watermark | None = None) -> tuple[str, dict, bool]:
+        """(folder key, manifest, rendered_now). Renders only when missing, outdated or forced.
+        `key` is the photo's content key; with a watermark the folder is its marked variant."""
+        folder_key = self.variant(key or content_key(path), watermark)
+        if not force and self.is_current(folder_key):
+            return folder_key, self.manifest(folder_key) or {}, False
+        return folder_key, render_photo(path, self.folder(folder_key), self.settings, progress, watermark), True

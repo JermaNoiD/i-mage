@@ -159,6 +159,19 @@ class SiteBuilder:
     def public_photos(self) -> list[Photo]:
         return [p for g in self.public_galleries() for p in g.photos]
 
+    def watermark_for(self, gallery: Gallery):
+        """The site's watermark if this gallery turns it on, else None."""
+        return self.site.watermark_spec() if gallery.settings.watermark else None
+
+    def render_jobs(self, galleries: list[Gallery]) -> dict:
+        """{photo path: watermark or None} for everything these galleries publish."""
+        jobs: dict = {}
+        for g in galleries:
+            wm = self.watermark_for(g)
+            for p in g.photos:
+                jobs.setdefault(p.path, wm)
+        return jobs
+
     # ----- assets -----------------------------------------------------------------------------------
 
     def _assets(self, objects: dict[str, Obj], prefix: str = 'assets/', extra_js: tuple = ()) -> dict:
@@ -209,8 +222,9 @@ class SiteBuilder:
                 objects[folder + rel] = Obj(folder + rel, 'image/jpeg', IMMUTABLE, path=full)
         return folder
 
-    def _photo_entry(self, photo: Photo, ids: set) -> dict:
-        key = self.store.key_for(photo.path)
+    def _photo_entry(self, photo: Photo, ids: set, watermark=None) -> dict:
+        content = self.store.key_for(photo.path)
+        key = self.store.variant(content, watermark)  # the rendition folder (watermarked variant or plain)
         m = self.store.manifest(key)
         if not m or not self.store.is_current(key):
             raise RuntimeError(f'{photo.path}: renditions missing or outdated (run render first)')
@@ -220,7 +234,8 @@ class SiteBuilder:
             pid, n = f'{base}-{n}', n + 1
         ids.add(pid)
         title, caption = photo_text(photo.path)
-        return {'key': key, 'manifest': m, 'id': pid, 'title': title, 'caption': caption, 'name': photo.name}
+        return {'key': key, 'content_key': content, 'manifest': m, 'id': pid, 'title': title, 'caption': caption,
+                'name': photo.name}
 
     # ----- pages -----------------------------------------------------------------------------------
 
@@ -231,7 +246,8 @@ class SiteBuilder:
         cards = []
         for g in galleries:
             ids: set = set()
-            entries = [self._photo_entry(p, ids) for p in g.photos]
+            wm = self.watermark_for(g)
+            entries = [self._photo_entry(p, ids, wm) for p in g.photos]
             photos = []
             for e in entries:
                 entry = self.photo_json(e)

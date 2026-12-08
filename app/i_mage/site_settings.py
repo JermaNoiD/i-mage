@@ -104,6 +104,9 @@ class SiteSettings:
             'loading.background': cfg.loading.background, 'loading.color': cfg.loading.color,
             'loading.hold': cfg.loading.hold, 'loading.once': cfg.loading.once,
             'shares.downloads': cfg.shares.downloads, 'shares.expires_days': cfg.shares.expires_days,
+            'watermark.image': cfg.watermark.image, 'watermark.color': cfg.watermark.color,
+            'watermark.opacity': cfg.watermark.opacity, 'watermark.size': cfg.watermark.size,
+            'watermark.spacing': cfg.watermark.spacing, 'watermark.angle': cfg.watermark.angle,
         }
         return {
             'values': values,
