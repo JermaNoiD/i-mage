@@ -75,13 +75,12 @@ write to the library, config and data folders.
    do this by themselves (RustFS and MinIO don't serve S3 "website" settings), so the home page would load
    but gallery links would fail.
 
-Any reverse proxy can do both. [`deploy/`](deploy/) has ready-made Traefik examples, which also add HTTPS
-headers, a strict Content Security Policy, the site's own 404 page, and GET/HEAD only:
-
-- `traefik-photos-labels.yml`: the route as labels on an existing RustFS container.
-- `traefik-photos-file.yml`: the same route for Traefik's file provider. Point it at the S3 container
-  directly (for example `http://rustfs:9000`), never at the public S3 hostname. Traefik would otherwise
-  send the request back to itself as the photos address and loop until the proxy falls over.
+Any reverse proxy can do both. If you use Traefik,
+[`deploy/traefik-photos-file.yml`](deploy/traefik-photos-file.yml) is a ready-made route for its file
+provider. It also allows only GET and HEAD, shows the site's own 404 page, adds a strict Content Security
+Policy and strips the S3 headers. Point it at the S3 server directly (for example `http://rustfs:9000`),
+never at the public S3 hostname. Traefik would otherwise send the request back to itself as the photos
+address and loop until the proxy falls over.
 
 ## Photo formats
 

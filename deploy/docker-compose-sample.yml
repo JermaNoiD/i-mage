@@ -7,18 +7,14 @@
 #     docker compose run --rm i-mage setup-bucket   # once: create the bucket, allow public reads (never listing)
 #     docker compose run --rm i-mage publish        # e.g. daily from cron, so expired shares are removed on time
 #
-# The public site is static files in an S3 bucket (RustFS, MinIO, AWS …). The admin uploads to S3_ENDPOINT;
-# visitors use S3_PUBLIC_URL. Whatever serves that address must answer `/gallery/` with
-# `/gallery/index.html` (RustFS and MinIO don't do this by themselves): see "Serving the public site" in the
-# README. deploy/traefik-photos-*.yml are ready-made examples if you use Traefik; add HTTPS there.
-#
 # S3 credentials: copy .env.sample to .env next to this file and fill it in (never commit .env).
+# Serving the public site from the bucket: see "Serving the public site" in the README.
 x-i-mage: &i-mage
   image: ghcr.io/jermanoid/i-mage:latest  # or pin a version, e.g. :0.3.0
   user: "1000:1000"  # a user that owns the library, config and data folders on the host
   env_file: .env  # S3_KEY, S3_SECRET
   environment: &env
-    S3_ENDPOINT: http://192.168.1.10:9000  # your S3 server, as this container reaches it
+    S3_ENDPOINT: http://192.168.1.10:9000  # your S3 server
     S3_BUCKET: photos
     S3_PUBLIC_URL: http://192.168.1.10:8080  # where visitors open the site (can differ from S3_ENDPOINT)
     RENDER_WORKERS: "2"  # about 2 GB of RAM per worker for 100 MP photos
@@ -51,10 +47,3 @@ services:
       - /path/to/photos/library:/library:ro
       - /path/to/i-mage/config:/config:ro
       - /path/to/i-mage/data:/data
-
-# If your S3 server runs in Docker on this host, you can join its network instead of using its IP address:
-#   add `networks: [s3]` to x-i-mage, set S3_ENDPOINT to http://<container name>:9000, and declare:
-# networks:
-#   s3:
-#     external: true
-#     name: <the network your S3 container is on>

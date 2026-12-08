@@ -1,11 +1,21 @@
-# Traefik FILE-provider version of traefik-photos-labels.yml: photos.<domain> -> the RustFS bucket.
+# Traefik route for the public site: photos.<domain> -> the S3 bucket (file provider).
 # Drop it into Traefik's dynamic-config directory (the one `providers.file.directory` watches).
 #
-# Point the service at the RustFS container directly (http://rustfs:9000, Traefik and RustFS on the same
-# Docker network), NOT at the public S3 hostname: with the default passHostHeader the request goes back to
-# Traefik as photos.<domain>, matches this router again and loops until the proxy falls over.
+# Point the service at the S3 server directly (e.g. http://rustfs:9000 on a shared Docker network), NOT at the
+# public S3 hostname: with the default passHostHeader the request goes back to Traefik as photos.<domain>,
+# matches this router again and loops until the proxy falls over.
 #
 # Replace photos.example.com and the bucket (/photos; append S3_PREFIX if you set one).
+#
+# What it does:
+#   - Only GET and HEAD reach the bucket; every other method gets an empty answer (uploads use the S3 host).
+#   - /portfolio -> /portfolio/ (redirect), /portfolio/ -> /photos/portfolio/index.html (rewrite).
+#   - "/" becomes /index.html before the bucket prefix is added, so bucket listings can never be reached.
+#   - Missing files (and S3's 403 for objects that don't exist) show the site's 404.html.
+#   - passHostHeader false: the S3 server sees its own host name, never photos.* as a virtual-host bucket.
+#   - The request drops X-Real-Ip: RustFS (1.0.7) answers 400 to a request carrying X-Real-Ip without
+#     X-Forwarded-For, which is what Traefik's error-page subrequest sends; without this the 404 page is empty.
+#   - The site's security headers (strict CSP) are added and the S3 response headers are stripped.
 http:
   routers:
     i-mage-photos:
