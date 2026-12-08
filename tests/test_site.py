@@ -48,6 +48,15 @@ def page_data(html: str) -> dict:
     return dict(json.loads(m.group(2)), root=m.group(1))
 
 
+def test_home_cover_keeps_its_own_shape(env):
+    """A vertical cover makes a tall card instead of being cropped to landscape."""
+    (env['library'] / 'portfolio' / 'gallery.yaml').write_text('title: Portfolio\nvisibility: public\ncover: v.jpg\n')
+    (env['library'] / 'portfolio' / 'v.jpg').write_bytes(make_hdr_jpeg(600, 900))
+    assert main(['build', '--workers', '1']) == 0
+    home = read_tree(env['site'])['index.html'].decode()
+    assert '<span class="gallery-cover" style="--ar:0.6667">' in home
+
+
 def test_build_publishes_only_public_galleries(env, capsys):
     assert main(['build', '--workers', '1']) == 0
     tree = read_tree(env['site'])

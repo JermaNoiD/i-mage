@@ -140,6 +140,12 @@ fieldset.radios label { flex-direction: row; align-items: center; gap: .5rem; co
 .tile.selected { border-color: var(--sel); }
 .tile.selected .tick { opacity: 1; background: var(--sel); border-color: var(--sel); }
 .tile.selected .tick::after { content: "✓"; }
+/* A finger-sized hit area around the circle (taps on ::before count as taps on the circle). */
+.tile .tick::before { content: ""; position: absolute; inset: -.8rem -.8rem -.8rem -.8rem; }
+.tile img { -webkit-touch-callout: none; }
+@media (pointer: coarse) {
+  .tile .tick { opacity: .9; width: 1.6rem; height: 1.6rem; }
+}
 .tile.dragging { opacity: .4; }
 .tile.drop-before { box-shadow: -4px 0 0 0 var(--accent); }
 .tile.drop-after { box-shadow: 4px 0 0 0 var(--accent); }
@@ -234,10 +240,19 @@ input[type="color"] { width: 2.6rem; height: 2.3rem; padding: .15rem; flex: none
 dialog { color: var(--text); }
 dialog::backdrop { background: rgba(0, 0, 0, .65); backdrop-filter: blur(2px); }
 .modal { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); padding: 1.25rem; width: min(30rem, calc(100vw - 2rem)); }
-.lightbox { border: 0; padding: 0; background: #000; width: 100vw; height: 100vh; max-width: none; max-height: none; margin: 0; }
-.lightbox img { width: 100%; height: calc(100% - 2.5rem); object-fit: contain; display: block; }
-.lightbox-info { height: 2.5rem; display: flex; align-items: center; justify-content: center; gap: 1rem; color: var(--muted); font-size: .85rem; padding: 0 1rem; }
-.lightbox-close { position: absolute; top: .75rem; right: .75rem; font-size: 1.1rem; }
+.lightbox { border: 0; padding: 0; background: #000; position: fixed; inset: 0; width: 100%; height: 100vh; height: 100dvh;
+  max-width: none; max-height: none; margin: 0; overflow: hidden; overscroll-behavior: contain; touch-action: none;
+  user-select: none; -webkit-user-select: none; }
+.lightbox img { width: 100%; height: calc(100% - 2.5rem - env(safe-area-inset-bottom)); object-fit: contain; display: block;
+  -webkit-touch-callout: none; }
+.lightbox-info { height: 2.5rem; display: flex; align-items: center; justify-content: safe center; gap: 1rem; color: var(--muted); font-size: .85rem;
+  padding: 0 1rem env(safe-area-inset-bottom); overflow-x: auto; white-space: nowrap; }
+.lightbox-close { position: absolute; top: max(.75rem, env(safe-area-inset-top)); right: .75rem; font-size: 1.1rem; }
+.lightbox-nav { position: absolute; top: 50%; transform: translateY(-50%); font-size: 1.8rem; line-height: 1; padding: .4rem .8rem;
+  background: rgba(0, 0, 0, .35); }
+.lightbox-nav.prev { left: .5rem; }
+.lightbox-nav.next { right: .5rem; }
+html.locked, html.locked body { overflow: hidden; overscroll-behavior: none; }
 .dropzone { position: fixed; inset: 0; z-index: 50; background: rgba(14, 15, 17, .85); display: grid; place-items: center; pointer-events: none; }
 .dropzone div { border: 2px dashed var(--accent); border-radius: 18px; padding: 3rem 4rem; font-size: 1.3rem; color: var(--accent); }
 

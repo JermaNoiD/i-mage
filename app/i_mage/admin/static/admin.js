@@ -216,8 +216,30 @@ class PhotoGrid {
     t = el('div', { class: 'tile' + (this.selected.has(id) ? ' selected' : '') + (this.cover === p.name ? ' cover' : ''),
       tabindex: '0', role: 'checkbox', 'aria-checked': String(this.selected.has(id)), 'aria-label': p.name,
       dataset: { id, sig } }, img, marks, el('span', { class: 'tick', 'aria-hidden': 'true' }), el('span', { class: 'name', text: p.name }));
-    t.addEventListener('click', (e) => this.click(e, p));
+    t.addEventListener('click', (e) => {
+      if (t.dataset.longpress) { delete t.dataset.longpress; return; }
+      this.click(e, p);
+    });
     t.addEventListener('dblclick', (e) => { e.preventDefault(); Lightbox.open(this.photos, p); });
+    // Touch: press and hold a photo to select it (then plain taps add to the selection).
+    let hold = null;
+    const cancel = () => { clearTimeout(hold); hold = null; };
+    t.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'touch') return;
+      const x = e.clientX, y = e.clientY;
+      cancel();
+      hold = setTimeout(() => {
+        hold = null;
+        t.dataset.longpress = '1';
+        this.toggle(p, false);
+        if (navigator.vibrate) navigator.vibrate(10);
+      }, 450);
+      t.addEventListener('pointermove', function move(m) {
+        if (Math.abs(m.clientX - x) > 10 || Math.abs(m.clientY - y) > 10) { cancel(); t.removeEventListener('pointermove', move); }
+      });
+    });
+    ['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => t.addEventListener(ev, cancel));
+    t.addEventListener('contextmenu', (e) => { if (t.dataset.longpress || hold) e.preventDefault(); });
     t.addEventListener('keydown', (e) => {
       if (e.key === ' ') { e.preventDefault(); this.toggle(p, e.shiftKey); }
       if (e.key === 'Enter') { e.preventDefault(); Lightbox.open(this.photos, p); }
@@ -228,7 +250,7 @@ class PhotoGrid {
   }
 
   click(e, p) {
-    const onTick = e.target.classList.contains('tick');
+    const onTick = !!e.target.closest('.tick');
     if (!onTick && !this.selected.size && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
       Lightbox.open(this.photos, p);
       return;
@@ -324,16 +346,34 @@ const Lightbox = {
     if (!this.wired) {
       this.wired = true;
       $('[data-lightbox-close]', this.dialog).addEventListener('click', () => this.dialog.close());
+      $('[data-lightbox-prev]', this.dialog).addEventListener('click', () => this.step(-1));
+      $('[data-lightbox-next]', this.dialog).addEventListener('click', () => this.step(1));
       this.dialog.addEventListener('keydown', (e) => {
         if (e.key === 'ArrowRight') this.step(1);
         if (e.key === 'ArrowLeft') this.step(-1);
       });
+      // The page behind stays still while the viewer is open (no scrolling, no swipe-through).
+      this.dialog.addEventListener('close', () => document.documentElement.classList.remove('locked'));
+      // Swipe left/right for the next/previous photo, down to close. A tap steps by side.
+      let start = null;
+      let swiped = false;
+      this.dialog.addEventListener('pointerdown', (e) => { start = { x: e.clientX, y: e.clientY }; swiped = false; });
+      this.dialog.addEventListener('pointerup', (e) => {
+        if (!start) return;
+        const dx = e.clientX - start.x, dy = e.clientY - start.y;
+        start = null;
+        if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) { swiped = true; this.step(dx < 0 ? 1 : -1); }
+        else if (dy > 90 && dy > Math.abs(dx)) { swiped = true; this.dialog.close(); }
+      });
+      this.dialog.addEventListener('pointercancel', () => { start = null; });
       $('[data-lightbox-img]', this.dialog).addEventListener('click', (e) => {
+        if (swiped) { swiped = false; return; }
         const r = e.currentTarget.getBoundingClientRect();
         this.step(e.clientX > r.left + r.width / 2 ? 1 : -1);
       });
     }
     this.show();
+    document.documentElement.classList.add('locked');
     if (!this.dialog.open) this.dialog.showModal();
   },
   step(d) {

@@ -33,9 +33,11 @@ img { display: block; }
 .empty { color: var(--muted); }
 
 /* ----- home: gallery cards ----- */
-.galleries { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: var(--card-gap, 1.6rem); }
+.galleries { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: var(--card-gap, 1.6rem); align-items: start; }
 .gallery-card { display: flex; flex-direction: column; text-decoration: none; }
-.gallery-cover { display: block; aspect-ratio: 3 / 2; overflow: hidden; border-radius: var(--radius); background: var(--card); }
+/* The cover keeps its own shape (a vertical cover makes a tall card). Custom CSS can force one shape for
+   every card with e.g. `:root { --cover-ar: 3 / 2; }` (covers are then cropped to fill it). */
+.gallery-cover { display: block; aspect-ratio: var(--cover-ar, var(--ar, 3 / 2)); overflow: hidden; border-radius: var(--radius); background: var(--card); }
 .gallery-cover img { width: 100%; height: 100%; object-fit: cover; transition: transform .6s cubic-bezier(.2, .7, .2, 1); }
 .gallery-card:hover .gallery-cover img { transform: scale(1.025); }
 .gallery-name { margin-top: .75rem; font: 400 1.15rem/1.3 var(--font-heading); }
