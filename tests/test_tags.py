@@ -42,3 +42,45 @@ def test_admin_photos_carry_tags(api, services):
     kinds = [k for k, _ in p['tags']]
     assert 'format' in kinds and 'orientation' in kinds and 'range' in kinds
     assert ['range', 'HDR' if p['hdr'] else 'SDR'] in p['tags']
+
+
+# ----- your own tags --------------------------------------------------------------------------------------------
+
+def test_tag_store(tmp_path):
+    from i_mage.tags import TagStore
+    st = TagStore(str(tmp_path))
+    st.change(['k1', 'k2'], add=['Wedding', '  best   of  '])
+    st.change(['k3'], add=['wedding'])  # reuses the existing spelling
+    assert st.get('k1') == ['best of', 'Wedding'] and st.get('k3') == ['Wedding']
+    assert st.all_tags() == {'best of': 2, 'Wedding': 3}
+    st.change(['k1'], remove=['WEDDING'])
+    assert st.get('k1') == ['best of']
+    assert TagStore(str(tmp_path)).get('k2') == ['best of', 'Wedding']  # saved to disk
+    st.change(['k1'], remove=['best of'])
+    assert st.get('k1') == [] and 'k1' not in open(st.path).read()
+    import pytest
+    for bad in ('', ' ', 'x' * 41):
+        with pytest.raises(ValueError):
+            st.change(['k1'], add=[bad])
+
+
+def test_admin_tags_follow_the_photo(api, services):
+    api.get('/api/gallery?rel=portfolio')
+    services.previews.drain()
+    photos = [{'area': 'library', 'rel': 'portfolio/a_sdr.jpg'}, {'area': 'library', 'rel': 'portfolio/b_hdr.jpg'}]
+    r = api.post('/api/photos/tags', {'photos': photos, 'add': ['Keeper', 'Print']})
+    assert [p['tags'] for p in r['photos']] == [['Keeper', 'Print'], ['Keeper', 'Print']]
+    api.post('/api/photos/tags', {'photos': photos[1:], 'remove': ['print']})
+    g = {p['name']: p for p in api.get('/api/gallery?rel=portfolio')['photos']}
+    assert [v for k, v in g['a_sdr.jpg']['tags'] if k == 'tag'] == ['Keeper', 'Print']
+    assert [v for k, v in g['b_hdr.jpg']['tags'] if k == 'tag'] == ['Keeper']
+    assert g['a_sdr.jpg']['tags'][0] == ['tag', 'Keeper']  # your tags come first
+    assert api.get('/api/tags')['tags'] == [{'tag': 'Keeper', 'photos': 2}, {'tag': 'Print', 'photos': 1}]
+    # moved into another gallery: the tags come along
+    api.post('/api/photos/move', {'photos': photos[:1], 'to': {'gallery': 'clients/smith'}})
+    moved = {p['name']: p for p in api.get('/api/gallery?rel=clients/smith')['photos']}['a_sdr.jpg']
+    assert [v for k, v in moved['tags'] if k == 'tag'] == ['Keeper', 'Print']
+    h = {'X-CSRF-Token': csrf(api.c)}
+    assert api.c.post('/api/photos/tags', json={'photos': photos[1:], 'add': ['x' * 41]}, headers=h).status_code == 400
+    assert api.c.post('/api/photos/tags', json={'photos': [{'area': 'library', 'rel': '../x.jpg'}], 'add': ['a']},
+                      headers=h).status_code == 400

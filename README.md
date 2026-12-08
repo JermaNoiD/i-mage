@@ -188,11 +188,22 @@ means a stranger on your network can't claim the admin before you do. Forgot you
   them in the ingest folder. Photos already in the library are recognised by content and skipped. Select
   photos (click the circle, shift-click for a range, ⌘/Ctrl-A or **Select all** for everything shown; on a
   phone, press and hold) to move them into a gallery or delete them.
+- **Quick share** (Inbox): select photos, then **Share…**. They go into a new private gallery (by default
+  `shared/<name>`) and you get its share link straight away, with the usual share options. Once the share
+  ends, the gallery expires like any other (see Outbox and archive).
+- **Copy links** (gallery page): for a public or unlisted gallery, copies the selected photos' own
+  addresses on the site (`/<gallery>/#<photo>`, which opens the viewer on that photo), one per line.
+- **Your own tags**: select photos and press **Tags…**, or open one photo and press **Add tags**. Type a tag
+  and press Enter: tags you've used before are suggested first. With several photos selected, a tag only
+  some of them have shows how many ("2/3"); click it to add it to all. They're kept in
+  `/data/admin/tags.json` by photo content, so they follow a photo through moves and renames. Like the
+  automatic tags, they are never written into your files or shown on the site.
 - **Tags, filters and sorting** (Inbox and gallery pages): every photo is tagged automatically from what's
   already in it: camera, lens, year, month, shape (landscape, portrait, square, panorama), HDR or SDR, and
   file format. Tags are only used in the admin; they're never written into your files or shown on the
-  site. Click tags to filter: tags of the same kind add to the filter ("Camera A or Camera B"), different
-  kinds narrow it ("and taken in 2026"). Select all and the selection actions only touch the photos the
+  site. Type in the filter box to find a tag (fuzzy: "x2d" finds "Hasselblad X2D II 100C"), then Enter or
+  click to apply it; applied tags line up as highlighted chips (× or Backspace removes one). Tags of the
+  same kind add to the filter ("Camera A or Camera B"), different kinds narrow it ("and taken in 2026"). Select all and the selection actions only touch the photos the
   filter shows, so "filter by camera, Select all, Move" files exactly those. Sort by date, name, camera,
   lens, focal length or file size. A gallery can only be reordered by dragging in its own order.
 - **Ingest folder** (`INGEST_DIR`): checked every 30 seconds. A file is only taken once it has stopped
@@ -288,7 +299,15 @@ still show in HDR.
   anyone with the link, even without the key, can see them. They're removed when the share ends.
 - **Downloads**: whether clients may download originals. The share's setting wins, then the gallery's
   `downloads:`, then `site.yaml`. When downloads are off, the originals are not uploaded at all.
-  Public galleries never include originals.
+  Public galleries never include originals. With downloads on, the client can download one photo from
+  the viewer, **Download all**, or **Select photos** and download those. Several photos always come as one
+  zip, decrypted in the client's browser. Chrome and Edge write it straight to a file the client picks;
+  other browsers (Brave, Safari, Firefox, phones) build it first, then save it as one download.
+- **Email**: with Settings → Email filled in (your SMTP server; a local relay needs only the server and a
+  From address), every share has an **Email** button, and so does the link shown after making one. Each
+  recipient gets their own email with the full link and an optional note. A share's password is never
+  emailed: send it another way. If the server needs a login, put the password in `.env` as
+  `SMTP_PASSWORD`; the admin never stores it.
 - Share changes are published straight away when S3 is configured. Share keys live in
   `/data/shares/` (mode 600): back that folder up and keep it private.
 - Shares are live. Adding photos to the folder and running `publish` updates the share; the link stays
@@ -385,6 +404,7 @@ an `<img>` (never a canvas), because browsers only render HDR in images.
 | `INBOX_DIR` / `TRASH_DIR` | `<library>/_inbox` / `<library>/_trash` | Admin: new and deleted photos. Same disk as the library, so moves are instant. |
 | `INGEST_DIR` | (off) | Admin: a drop folder to watch |
 | `ARCHIVE_DIR` | (off) | Where expired galleries are archived. Without it they wait in the Outbox. |
+| `SMTP_PASSWORD` | (none) | Password for Settings → Email, if your mail server needs a login (keep it in `.env`) |
 | `ADMIN_PORT` / `ADMIN_BIND` | `8090` / `0.0.0.0` | |
 | `ADMIN_COOKIE_SECURE` | `false` | `true` when the admin is only reached over HTTPS |
 | `ADMIN_TRUST_PROXY` | `false` | `true` behind one reverse proxy (uses its X-Forwarded-For/-Proto) |

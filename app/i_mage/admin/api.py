@@ -2,6 +2,7 @@
 (both enforced in app.before_request)."""
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import time
@@ -19,6 +20,7 @@ from ..shares import ShareError, now_utc, parse_expiry
 from ..site_config import SiteConfig
 
 bp = Blueprint('api', __name__, url_prefix='/api')
+log = logging.getLogger('i_mage.admin')
 MAX_JSON = 1 << 20
 
 
@@ -75,7 +77,9 @@ def _photo(area: str, path: str, name: str | None = None, size: int | None = Non
     if size is None:
         size = os.stat(path).st_size
     name = name or os.path.basename(path)
-    return {'area': area, 'rel': s.ws.rel(area, path), 'name': name, 'size': size, **info, 'tags': auto_tags(info, name)}
+    mine = [['tag', t] for t in s.tags.get(info.get('key'))]
+    return {'area': area, 'rel': s.ws.rel(area, path), 'name': name, 'size': size, **info,
+            'tags': mine + auto_tags(info, name)}
 
 
 # ----- status ---------------------------------------------------------------------------------------
@@ -236,10 +240,17 @@ def gallery_get():
     from ..lifecycle import status as lifecycle_status
     life = lifecycle_status(gal, all_shares, s.settings.get('lifecycle.action'), s.settings.get('lifecycle.grace_days'),
                             now_utc()).to_json()
+    photos = [_photo('library', p.path, p.name, p.size) for p in gal.photos]
+    page_url = _public_url(gal.slug) if gal.published else ''
+    if page_url:  # each photo's own address on the site (the viewer opens at #<id>)
+        from ..site_builder import photo_id
+        ids: set = set()
+        for p in photos:
+            p['link'] = f'{page_url}#{photo_id(p["name"], ids)}'
     return jsonify(rel=gal.rel, slug=gal.slug, title=gal.title, settings=_settings_json(gal.settings), lifecycle=life,
                    archive_dir=bool(s.cfg.archive_dir),
                    bytes=sum(p.size for p in gal.photos),
-                   photos=[_photo('library', p.path, p.name, p.size) for p in gal.photos],
+                   photos=photos,
                    cover=gal.cover.name if gal.cover else '', shares=shares,
                    public_url=_public_url(gal.slug) if gal.published else '')
 
@@ -730,3 +741,122 @@ def gallery_zip():
     resp.headers['Content-Disposition'] = f'attachment; filename="{name}"'
     resp.headers['Cache-Control'] = 'no-store'
     return resp
+
+
+# ----- quick share: a selection of Inbox photos -> a private gallery + a share, in one step --------------------
+
+def _free_rel(base: str) -> str:
+    lib = svc().cfg.library_dir
+    rel, n = base, 2
+    while os.path.exists(os.path.join(lib, *rel.split('/'))):
+        rel = f'{base}-{n}'
+        n += 1
+    return rel
+
+
+@bp.post('/quickshare')
+def quickshare():
+    data = body()
+    s = svc()
+    site = _site()
+    refs = _refs(data)
+    if not refs:
+        raise ApiError('Select some photos first.')
+    if any(area != 'inbox' for area, _ in refs):
+        raise ApiError('Quick share takes photos from the Inbox; to share a gallery, use its Share button.')
+    title = str(data.get('gallery_title') or '').strip()
+    if not title:
+        raise ApiError('Give the new gallery a name.')
+    # Everything that can be refused is checked before anything moves.
+    downloads = data.get('downloads', 'default')
+    if downloads not in ('default', 'yes', 'no'):
+        raise ApiError('downloads must be default, yes or no')
+    expires = parse_expiry(data.get('expires') or None, site.shares.expires_days)
+    password = _share_password(data)
+    rel = str(data.get('rel') or '').strip().strip('/') or _free_rel('shared/' + slugify(title))
+    rel = s.ws.create_gallery(rel, title, 'private')
+    moved = s.ws.move_to_gallery(refs, rel)
+    sh = s.shares.create(rel, expires, downloads, password, str(data.get('title') or ''), str(data.get('note') or ''),
+                         preview=data.get('preview') is True)
+    s.state.touch()
+    s._outbox_cache = None
+    return jsonify(gallery=rel, moved=moved, share=_share_json(sh), job=_republish_shares('new share'))
+
+
+# ----- email ------------------------------------------------------------------------------------------------
+
+@bp.post('/email/test')
+def email_test():
+    data = body()
+    s = svc()
+    from ..mail import MailError, parse_recipients
+    try:
+        to = parse_recipients(data.get('to'))
+        site = _site()
+        s.mailer.send(to, f'Test email from {site.title}',
+                      f'This is a test from the I-Mage admin of {site.title}. Email works.')
+    except MailError as e:
+        raise ApiError(str(e)) from e
+    return jsonify(sent=to)
+
+
+@bp.post('/shares/<share_id>/email')
+def shares_email(share_id: str):
+    data = body()
+    s = svc()
+    from ..mail import MailError, parse_recipients, share_message
+    sh = s.shares.get(share_id)
+    if not sh.active():
+        raise ApiError('This share has ended; make a new one to send.')
+    site = _site()
+    if not site.base_url:
+        raise ApiError('Set the site address (Site → Address, or S3_PUBLIC_URL) first: emails need the full https:// link.')
+    message = str(data.get('message') or '')
+    if len(message) > 4000:
+        raise ApiError('That message is too long.')
+    try:
+        to = parse_recipients(data.get('to'))
+        title = sh.title
+        if not title:
+            try:
+                title = Library(s.cfg.library_dir).gallery(sh.gallery).title
+            except LibraryError:
+                title = ''
+        subject, text, html_body = share_message(site.title, title, sh.url(site.base_url), sh.expires, bool(sh.password),
+                                                 message)
+        s.mailer.send(to, subject, text, html_body)
+    except MailError as e:
+        raise ApiError(str(e)) from e
+    log.info('Emailed share %s to %d recipient(s)', sh.id, len(to))
+    return jsonify(sent=to)
+
+
+# ----- your own tags ------------------------------------------------------------------------------------------
+
+@bp.get('/tags')
+def tags_list():
+    return jsonify(tags=sorted(({'tag': t, 'photos': n} for t, n in svc().tags.all_tags().items()),
+                               key=lambda x: x['tag'].lower()))
+
+
+@bp.post('/photos/tags')
+def photos_tags():
+    """Add and/or remove your own tags on some photos: {photos: [...], add: [...], remove: [...]}."""
+    data = body()
+    s = svc()
+    refs = _refs(data)
+    add, remove = data.get('add') or [], data.get('remove') or []
+    if not isinstance(add, list) or not isinstance(remove, list) or len(add) + len(remove) > 50:
+        raise ApiError('add and remove must be lists of tags')
+    keys = []
+    for area, rel in refs:
+        try:
+            path = s.ws.resolve(area, rel)
+        except CurateError as e:
+            raise ApiError(str(e)) from e
+        keys.append(s.previews.key_for(path))
+    try:
+        s.tags.change(keys, add, remove)
+    except ValueError as e:
+        raise ApiError(str(e)) from e
+    return jsonify(photos=[{'area': a, 'rel': r, 'tags': s.tags.get(k)} for (a, r), k in zip(refs, keys)])

@@ -127,27 +127,50 @@ fieldset.radios label { flex-direction: row; align-items: center; gap: .5rem; co
 .batch-head { display: flex; align-items: baseline; gap: .75rem; flex-wrap: wrap; margin-bottom: .6rem; }
 .batch-head h2 { margin: 0; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; }
-/* tag filters and sort (Inbox, gallery) */
-.tags-box { margin: 0 0 1rem; }
-.tagbar-row { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
-.tagbar-row .inline { display: inline-flex; align-items: center; gap: .4rem; font-weight: 400; }
-.tagbar { margin-top: .5rem; }
-.tagbar summary { cursor: pointer; color: var(--muted); }
-.tag-groups { display: grid; gap: .45rem; margin-top: .6rem; }
-.tag-group { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; }
-.tag-kind { color: var(--muted); font-size: .8rem; min-width: 4.5rem; }
+/* tag filters and sort (Inbox, gallery): a search with suggestions, the sort, and the applied tags */
+.tags-box { margin: 0 0 1rem; display: flex; flex-direction: column; gap: .6rem; }
+.tags-box[hidden] { display: none; }
+.tag-toolbar { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.tag-search-wrap { position: relative; flex: 1 1 18rem; max-width: 34rem; }
+.tag-search { width: 100%; padding-left: 2.1rem; background: var(--bg) no-repeat .7rem 50% / 1rem
+  url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239097a0' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='6.5'/%3E%3Cpath d='M16 16l4.5 4.5'/%3E%3C/svg%3E"); }
+.tag-suggest { position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + 4px); margin: 0; padding: .3rem; list-style: none;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 10px 30px rgba(0, 0, 0, .4);
+  max-height: min(22rem, 60vh); overflow-y: auto; }
+.tag-suggest[hidden] { display: none; }
+.tag-option { display: flex; align-items: baseline; gap: .6rem; padding: .45rem .6rem; border-radius: 6px; cursor: pointer; }
+.tag-option.hi { background: var(--panel-2); }
+.tag-option .tag-kind { color: var(--muted); font-size: .75rem; text-transform: uppercase; letter-spacing: .04em; min-width: 4.8rem; }
+.tag-option .tag-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.tag-empty { padding: .5rem .6rem; color: var(--muted); font-size: .9rem; }
+.tag-sort-label { flex-direction: row; align-items: center; gap: .45rem; margin-left: auto; white-space: nowrap; }
+.tag-applied { display: flex; align-items: center; gap: .4rem; overflow-x: auto; scrollbar-width: thin; padding-bottom: .15rem; }
+.tag-applied[hidden] { display: none; }
+.tag-applied > * { flex: none; }
 .chip { font: inherit; font-size: .82rem; color: var(--text); background: var(--panel-2); border: 1px solid var(--line);
-  border-radius: 99px; padding: .2rem .6rem; cursor: pointer; display: inline-flex; align-items: center; gap: .4rem; }
-.chip:hover { border-color: var(--accent); }
-.chip.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  border-radius: 99px; padding: .2rem .6rem; display: inline-flex; align-items: center; gap: .4rem; white-space: nowrap; }
+.chip.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); padding-right: .25rem; }
+.chip-kind { opacity: .7; font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; }
+.chip-x { font: inherit; line-height: 1; border: 0; background: transparent; color: inherit; cursor: pointer; width: 1.3rem; height: 1.3rem;
+  border-radius: 50%; display: inline-grid; place-items: center; font-size: 1rem; }
+.chip-x:hover { background: rgba(0, 0, 0, .18); }
 .chip-count { opacity: .65; font-size: .75rem; }
+.chip.partial { padding-right: .25rem; }
+.chip-add { font: inherit; border: 0; background: transparent; color: inherit; cursor: pointer; padding: 0; }
+.tag-current { flex-wrap: wrap; overflow: visible; min-height: 1.8rem; }
+dialog.tag-editor { width: min(32rem, calc(100vw - 2rem)); margin-top: 12vh; }  /* top-anchored: no jumps as it grows */
+.tag-editor .tag-search-wrap { max-width: none; flex: none; }
+.tag-editor .tag-suggest { position: static; margin-top: .35rem; box-shadow: none; max-height: 14rem; }
+.lightbox-tags { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+.lightbox-tags .chip { font-size: .75rem; padding: .1rem .5rem; }
+@media (max-width: 640px) { .tag-sort-label { margin-left: 0; } .tag-search-wrap { flex-basis: 100%; max-width: none; } }
 /* fieldsets default to min-width: min-content, so a long <option> pushed this one out of the sidebar */
 fieldset.lifecycle { border: 1px solid var(--line); border-radius: var(--radius); padding: .6rem .8rem .8rem; margin: 0;
   min-width: 0; max-width: 100%; }
 fieldset.lifecycle legend { color: var(--muted); font-size: .9rem; padding: 0 .3rem; }
 fieldset.lifecycle select, fieldset.lifecycle input { width: 100%; }
 [data-outbox-due], [data-outbox-archiving], [data-outbox-upcoming], [data-outbox-archives] { margin-bottom: 1.5rem; }
-@media (pointer: coarse) { .chip { padding: .4rem .75rem; } }
+@media (pointer: coarse) { .chip { padding-top: .35rem; padding-bottom: .35rem; } .chip-x { width: 1.8rem; height: 1.8rem; } }
 .tile { position: relative; aspect-ratio: 1 / 1; background: var(--panel); border-radius: 6px; overflow: hidden; cursor: pointer;
   border: 2px solid transparent; user-select: none; -webkit-user-select: none; }
 .tile img { width: 100%; height: 100%; object-fit: contain; display: block; background: #08090a; }

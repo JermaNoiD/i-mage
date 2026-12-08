@@ -144,6 +144,17 @@ def _fmt_exif(x: dict) -> list[tuple[str, str]]:
     return out
 
 
+def photo_id(name: str, ids: set) -> str:
+    """A photo's id in its gallery page's address (`/<gallery>/#<id>`), from its file name. `ids` holds the ids
+    already used in the gallery (in gallery order); the admin uses this too, so its links match the site."""
+    base = slugify(os.path.splitext(name)[0])
+    pid, n = base, 2
+    while pid in ids:
+        pid, n = f'{base}-{n}', n + 1
+    ids.add(pid)
+    return pid
+
+
 class SiteBuilder:
     def __init__(self, site: SiteConfig, library: Library, store: RenditionStore):
         self.site = site
@@ -229,11 +240,7 @@ class SiteBuilder:
         m = self.store.manifest(key)
         if not m or not self.store.is_current(key):
             raise RuntimeError(f'{photo.path}: renditions missing or outdated (run render first)')
-        base = slugify(os.path.splitext(photo.name)[0])
-        pid, n = base, 2
-        while pid in ids:
-            pid, n = f'{base}-{n}', n + 1
-        ids.add(pid)
+        pid = photo_id(photo.name, ids)
         title, caption = photo_text(photo.path)
         return {'key': key, 'content_key': content, 'manifest': m, 'id': pid, 'title': title, 'caption': caption,
                 'name': photo.name}

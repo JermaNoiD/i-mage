@@ -10,13 +10,29 @@
 <script defer src="{{ root }}{{ assets.share }}"></script>
 {% endblock %}
 {% block header %}
-<header class="site-header"><span class="site-title">{{ site.title }}</span></header>
+<header class="site-header"><span class="site-title">{{ site.title }}</span>
+  <div class="share-tools" hidden>
+    <button type="button" class="share-btn" data-select title="Select photos" aria-label="Select photos"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.2 12.3l2.6 2.6 5-5.2"/></svg><span class="share-btn-label">Select</span></button>
+    <button type="button" class="share-btn primary" data-zip-all title="Download all" aria-label="Download all"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></svg><span class="share-btn-label">Download all</span></button>
+  </div>
+</header>
 {% endblock %}
 {% block main %}
 <div class="share-head" hidden>
   <h1 class="gallery-title"></h1>
   <p class="lede share-desc" hidden></p>
   <p class="share-meta"></p>
+</div>
+<div class="share-progress" role="status" aria-live="polite" hidden>
+  <span class="share-progress-text"></span>
+  <progress max="1" value="0"></progress>
+  <button type="button" class="share-btn" data-zip-cancel>Cancel</button>
+</div>
+<div class="share-selbar" hidden>
+  <span class="share-selcount"></span>
+  <button type="button" class="share-btn" data-sel-all>Select all</button>
+  <button type="button" class="share-btn primary" data-sel-zip>Download zip</button>
+  <button type="button" class="share-btn" data-sel-done>Done</button>
 </div>
 <div class="share-status" role="status" aria-live="polite">
   <noscript>This private gallery is decrypted in your browser and needs JavaScript.</noscript>

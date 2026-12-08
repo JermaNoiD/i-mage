@@ -88,6 +88,7 @@ class Config:
     trash_dir: str = ''  # deleted photos, until the trash is emptied (default <library>/_trash)
     ingest_dir: str = ''  # watched drop folder; '' = off
     archive_dir: str = ''  # where expired galleries are archived; '' = archiving off (Outbox only)
+    smtp_password: str = ''  # Settings -> Email: only from the environment, never stored by the admin
     admin_bind: str = '0.0.0.0'
     admin_port: int = 8090
     admin_threads: int = 8
@@ -132,6 +133,7 @@ class Config:
             trash_dir=os.getenv('TRASH_DIR', '').strip(),
             ingest_dir=os.getenv('INGEST_DIR', '').strip(),
             archive_dir=os.getenv('ARCHIVE_DIR', '').strip(),
+            smtp_password=os.getenv('SMTP_PASSWORD', ''),
             admin_bind=os.getenv('ADMIN_BIND', '0.0.0.0').strip() or '0.0.0.0',
             admin_port=_int('ADMIN_PORT', 8090, 1, 65535),
             admin_threads=_int('ADMIN_THREADS', 8, 2, 64),

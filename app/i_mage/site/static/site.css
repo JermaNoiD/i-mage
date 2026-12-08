@@ -152,4 +152,35 @@ html.viewing, html.viewing body { overflow: hidden; }
 }
 .share-lock button[disabled] { opacity: .6; cursor: default; }
 .share-lock-error { color: #e5826f; margin: .7rem 0 0; }
+/* share downloads: Download all / Select photos, the selection bar and progress */
+.share-progress { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin: -.6rem 0 1.4rem; }
+/* Download all / Select: icon buttons at the right end of the header; labels only where there's room */
+.share-page .site-header { align-items: center; flex-wrap: nowrap; }
+.share-page .site-title { min-width: 0; }  /* a long title wraps beside the buttons rather than pushing them down */
+.share-tools { display: flex; gap: .45rem; margin-left: auto; }
+.share-tools .share-btn { display: inline-flex; align-items: center; gap: .4rem; padding: .4rem .75rem; }
+.share-btn svg { width: 1.1rem; height: 1.1rem; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round; }
+@media (max-width: 640px) {
+  .share-tools .share-btn { padding: 0; width: 2.4rem; height: 2.4rem; justify-content: center; border-radius: 50%; }
+  .share-btn-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+}
+.share-tools[hidden], .share-progress[hidden], .share-selbar[hidden] { display: none; }
+.share-btn { padding: .5rem 1rem; border: 1px solid var(--muted); border-radius: 6px; background: transparent; color: var(--fg);
+  cursor: pointer; font-size: .9rem; }
+.share-btn.primary { background: var(--fg); color: var(--bg); border-color: var(--fg); }
+.share-btn[disabled] { opacity: .5; cursor: default; }
+.share-progress-text { color: var(--muted); font-size: .9rem; min-width: 14rem; }
+.share-progress progress { flex: 1; min-width: 8rem; max-width: 24rem; accent-color: var(--accent); }
+.share-selbar { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(1rem + env(safe-area-inset-bottom)); z-index: 40;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .5rem; padding: .6rem .8rem;
+  width: max-content; max-width: calc(100vw - 1.5rem); background: var(--bg); border: 1px solid var(--muted); border-radius: 10px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .35); }
+.share-selcount { font-size: .9rem; margin-right: .3rem; }
+.grid.selecting .tile { cursor: pointer; }
+.grid.selecting .tile::after { content: ''; position: absolute; top: .5rem; right: .5rem; width: 1.4rem; height: 1.4rem; border-radius: 50%;
+  border: 2px solid #fff; background: rgba(0, 0, 0, .35); box-shadow: 0 0 0 1px rgba(0, 0, 0, .4); }
+.grid.selecting .tile.picked::after { background: var(--accent) center / 70% no-repeat
+  url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E"); }
+.grid.selecting .tile.picked img { opacity: .8; }
 .v-btn[hidden] { display: none; }

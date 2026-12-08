@@ -168,7 +168,19 @@ LIFECYCLE = Section('lifecycle', 'Expired galleries', 'admin', (
           'don\'t shrink).', choices=(('folder', 'A folder'), ('zip', 'A .zip file'), ('tar', 'A .tar file'))),
 ))
 
-SECTIONS: tuple[Section, ...] = (INBOX, PUBLISH, LIFECYCLE)
+EMAIL = Section('email', 'Email', 'admin', (
+    Field('smtp.host', 'Mail server', 'text', '', 'e.g. 192.168.1.10 or smtp.example.com. Empty: email is off.'),
+    Field('smtp.port', 'Port', 'int', 25, '25 for a local relay, 587 for STARTTLS, 465 for SSL.', min=1, max=65535),
+    Field('smtp.security', 'Security', 'choice', 'none',
+          choices=(('none', 'None (local relay)'), ('starttls', 'STARTTLS'), ('ssl', 'SSL/TLS'))),
+    Field('smtp.username', 'User name', 'text', '',
+          'Only if the server needs a login. The password comes from SMTP_PASSWORD in the admin\'s .env, so it is '
+          'never stored here.'),
+    Field('smtp.from', 'From', 'text', '', 'e.g. Jermanoid Photography <photos@example.com>'),
+    Field('smtp.reply_to', 'Reply-To', 'text', '', 'Where client replies go (optional).'),
+))
+
+SECTIONS: tuple[Section, ...] = (INBOX, PUBLISH, LIFECYCLE, EMAIL)
 FIELDS: dict[str, Field] = {f.key: f for s in SECTIONS for f in s.fields}
 
 

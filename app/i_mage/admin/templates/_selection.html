@@ -3,8 +3,13 @@
   <div class="selactions">
     <select data-move-target aria-label="Move to gallery"><option value="">Move to gallery…</option></select>
     <button class="btn primary small" type="button" data-act="move">Move</button>
+    <button class="btn small" type="button" data-act="tags">Tags…</button>
+    {% if page == 'inbox' %}
+    <button class="btn small" type="button" data-act="share">Share…</button>
+    {% endif %}
     {% if page == 'gallery' %}
     <button class="btn small" type="button" data-act="cover">Make cover</button>
+    <button class="btn small" type="button" data-act="links" hidden>Copy links</button>
     <button class="btn small" type="button" data-act="inbox">Back to Inbox</button>
     {% endif %}
     <button class="btn danger small" type="button" data-act="trash">Delete</button>

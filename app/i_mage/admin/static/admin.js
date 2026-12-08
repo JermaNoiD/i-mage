@@ -120,6 +120,10 @@ function typedConfirm(message, expected, okLabel) {
   });
 }
 
+function slugify(text) {
+  return String(text).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'gallery';
+}
+
 function plural(n, one, many) { return `${n} ${n === 1 ? one : (many || one + 's')}`; }
 
 async function copyText(text, input) {
@@ -251,6 +255,7 @@ class PhotoGrid {
     let t = this.tiles.get(id);
     const sig = [p.key, p.ready, p.error, this.cover === p.name].join('|');
     if (t && t.dataset.sig === sig) {
+      t.photo = p;  // a reload brings fresh photo objects: the handlers below always use the current one
       t.classList.toggle('selected', this.selected.has(id));
       return t;
     }
@@ -265,9 +270,9 @@ class PhotoGrid {
       dataset: { id, sig } }, img, marks, el('span', { class: 'tick', 'aria-hidden': 'true' }), el('span', { class: 'name', text: p.name }));
     t.addEventListener('click', (e) => {
       if (t.dataset.longpress) { delete t.dataset.longpress; return; }
-      this.click(e, p);
+      this.click(e, t.photo);
     });
-    t.addEventListener('dblclick', (e) => { e.preventDefault(); Lightbox.open(this.shown, p); });
+    t.addEventListener('dblclick', (e) => { e.preventDefault(); Lightbox.open(this.shown, t.photo); });
     // Touch: press and hold a photo to select it (then plain taps add to the selection).
     let hold = null;
     const cancel = () => { clearTimeout(hold); hold = null; };
@@ -278,7 +283,7 @@ class PhotoGrid {
       hold = setTimeout(() => {
         hold = null;
         t.dataset.longpress = '1';
-        this.toggle(p, false);
+        this.toggle(t.photo, false);
         if (navigator.vibrate) navigator.vibrate(10);
       }, 450);
       t.addEventListener('pointermove', function move(m) {
@@ -288,10 +293,11 @@ class PhotoGrid {
     ['pointerup', 'pointercancel', 'pointerleave'].forEach((ev) => t.addEventListener(ev, cancel));
     t.addEventListener('contextmenu', (e) => { if (t.dataset.longpress || hold) e.preventDefault(); });
     t.addEventListener('keydown', (e) => {
-      if (e.key === ' ') { e.preventDefault(); this.toggle(p, e.shiftKey); }
-      if (e.key === 'Enter') { e.preventDefault(); Lightbox.open(this.shown, p); }
+      if (e.key === ' ') { e.preventDefault(); this.toggle(t.photo, e.shiftKey); }
+      if (e.key === 'Enter') { e.preventDefault(); Lightbox.open(this.shown, t.photo); }
     });
-    if (this.draggable) this.enableDrag(t, p);
+    t.photo = p;
+    if (this.draggable) this.enableDrag(t);
     this.tiles.set(id, t);
     return t;
   }
@@ -343,18 +349,18 @@ class PhotoGrid {
 
   selectedPhotos() { return this.photos.filter((p) => this.selected.has(this.id(p))); }
 
-  enableDrag(t, p) {
+  enableDrag(t) {
     t.draggable = true;
     t.addEventListener('dragstart', (e) => {
       if (!this.reorderable) { e.preventDefault(); return; }
-      this.dragging = p;
+      this.dragging = t.photo;
       t.classList.add('dragging');
       e.dataTransfer.effectAllowed = 'move';
-      e.dataTransfer.setData('text/plain', p.name);
+      e.dataTransfer.setData('text/plain', t.photo.name);
     });
     t.addEventListener('dragend', () => { t.classList.remove('dragging'); this.dragging = null; this.clearDrop(); });
     t.addEventListener('dragover', (e) => {
-      if (!this.dragging || this.dragging === p) return;
+      if (!this.dragging || this.id(this.dragging) === this.id(t.photo)) return;
       e.preventDefault();
       const r = t.getBoundingClientRect();
       const after = e.clientX > r.left + r.width / 2;
@@ -367,11 +373,13 @@ class PhotoGrid {
       const after = t.classList.contains('drop-after');
       this.clearDrop();
       const moving = this.selected.has(this.id(this.dragging)) ? this.selectedPhotos() : [this.dragging];
-      const rest = this.photos.filter((x) => !moving.includes(x));
-      let idx = rest.indexOf(p);
+      const movingIds = new Set(moving.map((x) => this.id(x)));
+      const fresh = moving.map((m) => this.photos.find((x) => this.id(x) === this.id(m)) || m);
+      const rest = this.photos.filter((x) => !movingIds.has(this.id(x)));
+      let idx = rest.findIndex((x) => this.id(x) === this.id(t.photo));
       if (idx < 0) return;
       if (after) idx += 1;
-      rest.splice(idx, 0, ...moving);
+      rest.splice(idx, 0, ...fresh);
       this.photos = rest;
       if (this.onReorder) this.onReorder(rest);
     });
@@ -386,7 +394,7 @@ class PhotoGrid {
 
 /* ----- tags: filter and sort photos by automatic tags (camera, lens, date, ...) ---------------------------- */
 
-const TAG_KINDS = [['camera', 'Camera'], ['lens', 'Lens'], ['year', 'Year'], ['month', 'Month'],
+const TAG_KINDS = [['tag', 'Tag'], ['camera', 'Camera'], ['lens', 'Lens'], ['year', 'Year'], ['month', 'Month'],
   ['orientation', 'Shape'], ['range', 'Range'], ['format', 'Format']];
 const DATED_KINDS = new Set(['year', 'month']);
 
@@ -395,24 +403,52 @@ function tagValue(p, kind) {
   return t ? t[1] : '';
 }
 
+// Fuzzy match: every query word must appear in order (letters may be skipped). Higher = better: matches at
+// word starts and runs of consecutive letters score more, so "x2d" finds "Hasselblad X2D II 100C" first.
+function fuzzyScore(query, text) {
+  const t = text.toLowerCase();
+  let total = 0;
+  for (const word of query.toLowerCase().split(/\s+/).filter(Boolean)) {
+    let i = 0, score = 0, run = 0, last = -2;
+    for (const ch of word) {
+      const at = t.indexOf(ch, i);
+      if (at < 0) return 0;
+      run = at === last + 1 ? run + 1 : 0;
+      score += 1 + run * 2 + (at === 0 || /[\s\-_/·(]/.test(t[at - 1]) ? 3 : 0);
+      last = at; i = at + 1;
+    }
+    total += score;
+  }
+  return total || 1;
+}
+
 class TagBar {
-  /* Filters are AND across kinds and OR within one kind (Camera A or B, and Year 2026). */
+  /* Filters are AND across kinds and OR within one kind (Camera A or B, and Year 2026).
+     Add them by searching (fuzzy); applied ones sit in a row of highlighted chips. */
   constructor(box, { defaultSort = 'Folder order', onChange }) {
     this.box = box;
     this.onChange = onChange;
     this.active = new Map();
     this.sort = 'default';
     this.photos = [];
+    this.options = [];  // [{kind, value, label, count}] for every tag the photos have
+    this.hi = 0;        // highlighted suggestion
     const sorts = [['default', defaultSort], ['taken-desc', 'Newest first'], ['taken-asc', 'Oldest first'],
       ['name', 'Name'], ['camera', 'Camera'], ['lens', 'Lens'], ['focal', 'Focal length'], ['size', 'Largest file']];
-    this.select = el('select', { 'aria-label': 'Sort photos', onchange: () => { this.sort = this.select.value; this.onChange(); } },
+    this.select = el('select', { class: 'tag-sort', 'aria-label': 'Sort photos', onchange: () => { this.sort = this.select.value; this.onChange(); } },
       sorts.map(([v, label]) => el('option', { value: v }, label)));
-    this.summary = el('summary', { text: 'Filter by tag' });
-    this.groups = el('div', { class: 'tag-groups' });
-    this.clearBtn = el('button', { class: 'btn ghost small', type: 'button', hidden: true,
-      onclick: () => { this.active.clear(); this.render(); this.onChange(); } }, 'Clear filters');
-    this.details = el('details', { class: 'tagbar' }, this.summary, this.groups);
-    fill(box, el('div', { class: 'tagbar-row' }, el('label', { class: 'inline' }, 'Sort ', this.select), this.clearBtn), this.details);
+    this.input = el('input', { type: 'search', class: 'tag-search', placeholder: 'Filter by camera, lens, year, shape…',
+      autocomplete: 'off', spellcheck: 'false', role: 'combobox', 'aria-expanded': 'false', 'aria-controls': 'tag-suggest',
+      'aria-label': 'Add a filter' });
+    this.list = el('ul', { class: 'tag-suggest', id: 'tag-suggest', role: 'listbox', hidden: true });
+    this.applied = el('div', { class: 'tag-applied', hidden: true });
+    this.input.addEventListener('input', () => { this.hi = 0; this.suggest(); });
+    this.input.addEventListener('focus', () => this.suggest());
+    this.input.addEventListener('blur', () => setTimeout(() => this.close(), 150));
+    this.input.addEventListener('keydown', (e) => this.key(e));
+    fill(box, el('div', { class: 'tag-toolbar' },
+      el('div', { class: 'tag-search-wrap' }, this.input, this.list),
+      el('label', { class: 'tag-sort-label' }, el('span', { text: 'Sort' }), this.select)), this.applied);
   }
 
   get filtering() { return [...this.active.values()].some((s) => s.size); }
@@ -446,42 +482,217 @@ class TagBar {
     return this.sort === 'default' ? v : v.slice().sort((a, b) => this.compare(a, b));
   }
 
-  update(photos) { this.photos = photos; this.render(); }
-
-  render() {
-    const counts = new Map(TAG_KINDS.map(([k]) => [k, new Map()]));
-    for (const p of this.photos) {
-      for (const [k, v] of p.tags || []) if (counts.has(k)) counts.get(k).set(v, (counts.get(k).get(v) || 0) + 1);
-    }
-    for (const [k, values] of this.active) {  // a value no photo has any more can't stay selected
-      for (const v of [...values]) if (!counts.get(k)?.has(v)) values.delete(v);
-    }
-    const n = [...this.active.values()].reduce((t, s) => t + s.size, 0);
-    this.summary.textContent = n ? `Filter by tag (${n} on)` : 'Filter by tag';
-    this.clearBtn.hidden = !n;
-    fill(this.groups, ...TAG_KINDS.map(([kind, label]) => {
-      const values = [...counts.get(kind)];
-      if (!values.length) return null;
-      values.sort(DATED_KINDS.has(kind) ? (a, b) => b[0].localeCompare(a[0]) : (a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-      const on = this.active.get(kind) || new Set();
-      return el('div', { class: 'tag-group' }, el('span', { class: 'tag-kind', text: label }),
-        values.map(([v, c]) => el('button', { type: 'button', class: 'chip' + (on.has(v) ? ' on' : ''), 'aria-pressed': String(on.has(v)),
-          onclick: () => {
-            if (!this.active.has(kind)) this.active.set(kind, new Set());
-            const s = this.active.get(kind);
-            s.has(v) ? s.delete(v) : s.add(v);
-            this.render();
-            this.onChange();
-          } }, DATED_KINDS.has(kind) && kind === 'month' ? v.slice(8) + ' ' + v.slice(0, 4) : v, el('span', { class: 'chip-count', text: String(c) }))));
-    }));
-    if (!this.groups.children.length) this.groups.append(el('p', { class: 'muted', text: 'Tags appear once previews are ready.' }));
+  static label(kind, value) {
+    return kind === 'month' ? value.slice(8) + ' ' + value.slice(0, 4) : value;
   }
+
+  update(photos) {
+    this.photos = photos;
+    const counts = new Map();
+    for (const p of photos) for (const [k, v] of p.tags || []) counts.set(k + '\u0000' + v, (counts.get(k + '\u0000' + v) || 0) + 1);
+    const order = new Map(TAG_KINDS.map(([k], i) => [k, i]));
+    this.options = [...counts].map(([key, count]) => {
+      const [kind, value] = key.split('\u0000');
+      return { kind, value, count, label: TagBar.label(kind, value), kindLabel: (TAG_KINDS.find(([k]) => k === kind) || [, kind])[1] };
+    }).filter((o) => order.has(o.kind))
+      .sort((a, b) => order.get(a.kind) - order.get(b.kind) ||
+        (DATED_KINDS.has(a.kind) ? b.value.localeCompare(a.value) : b.count - a.count || a.value.localeCompare(b.value)));
+    for (const [k, values] of this.active) {  // a value no photo has any more can't stay applied
+      for (const v of [...values]) if (!counts.has(k + '\u0000' + v)) values.delete(v);
+    }
+    this.renderApplied();
+    if (!this.list.hidden) this.suggest();
+  }
+
+  isOn(o) { return (this.active.get(o.kind) || new Set()).has(o.value); }
+
+  candidates() {
+    const q = this.input.value.trim();
+    const free = this.options.filter((o) => !this.isOn(o));
+    if (!q) return free;
+    return free.map((o) => ({ o, s: fuzzyScore(q, o.label + ' · ' + o.kindLabel) }))
+      .filter((x) => x.s > 0).sort((a, b) => b.s - a.s || b.o.count - a.o.count).map((x) => x.o);
+  }
+
+  suggest() {
+    const items = this.candidates().slice(0, 40);
+    this.hi = Math.min(this.hi, Math.max(0, items.length - 1));
+    this.shown = items;
+    if (!this.options.length) {
+      fill(this.list, el('li', { class: 'tag-empty', text: 'Tags appear once previews are ready.' }));
+    } else if (!items.length) {
+      fill(this.list, el('li', { class: 'tag-empty', text: this.input.value ? 'No tag matches that.' : 'Every tag is already applied.' }));
+    } else {
+      fill(this.list, ...items.map((o, i) => el('li', {
+        role: 'option', id: 'tag-opt-' + i, class: 'tag-option' + (i === this.hi ? ' hi' : ''), 'aria-selected': String(i === this.hi),
+        onmousedown: (e) => { e.preventDefault(); this.add(o); },
+        onmousemove: () => { if (this.hi !== i) { this.hi = i; this.paint(); } },
+      }, el('span', { class: 'tag-kind', text: o.kindLabel }), el('span', { class: 'tag-value', text: o.label }),
+        el('span', { class: 'chip-count', text: String(o.count) }))));
+    }
+    this.list.hidden = false;
+    this.input.setAttribute('aria-expanded', 'true');
+    this.paint();
+  }
+
+  paint() {
+    [...this.list.children].forEach((li, i) => { li.classList.toggle('hi', i === this.hi); li.setAttribute('aria-selected', String(i === this.hi)); });
+    const cur = this.list.children[this.hi];
+    if (cur && cur.id) { this.input.setAttribute('aria-activedescendant', cur.id); cur.scrollIntoView({ block: 'nearest' }); }
+  }
+
+  close() { this.list.hidden = true; this.input.setAttribute('aria-expanded', 'false'); this.input.removeAttribute('aria-activedescendant'); }
+
+  key(e) {
+    const n = (this.shown || []).length;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (this.list.hidden) { this.suggest(); return; }
+      if (n) { this.hi = (this.hi + (e.key === 'ArrowDown' ? 1 : -1) + n) % n; this.paint(); }
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (!this.list.hidden && n) this.add(this.shown[this.hi]);
+    } else if (e.key === 'Escape') {
+      if (!this.list.hidden) { e.preventDefault(); e.stopPropagation(); this.close(); }
+    } else if (e.key === 'Backspace' && !this.input.value) {
+      const all = this.appliedList();
+      if (all.length) this.remove(all[all.length - 1]);
+    }
+  }
+
+  appliedList() {
+    const out = [];
+    for (const [kind, values] of this.active) for (const value of values) out.push({ kind, value });
+    return out;
+  }
+
+  add(o) {
+    if (!this.active.has(o.kind)) this.active.set(o.kind, new Set());
+    this.active.get(o.kind).add(o.value);
+    this.input.value = '';
+    this.hi = 0;
+    this.renderApplied();
+    this.suggest();
+    this.onChange();
+  }
+
+  remove({ kind, value }) {
+    const s = this.active.get(kind);
+    if (s) { s.delete(value); if (!s.size) this.active.delete(kind); }
+    this.renderApplied();
+    if (!this.list.hidden) this.suggest();
+    this.onChange();
+  }
+
+  renderApplied() {
+    const all = this.appliedList();
+    this.applied.hidden = !all.length;
+    const kindLabel = (k) => (TAG_KINDS.find(([x]) => x === k) || [, k])[1];
+    fill(this.applied, ...all.map((t) => el('span', { class: 'chip on' },
+      el('span', { class: 'chip-kind', text: kindLabel(t.kind) }), TagBar.label(t.kind, t.value),
+      el('button', { type: 'button', class: 'chip-x', 'aria-label': `Remove ${kindLabel(t.kind)} ${TagBar.label(t.kind, t.value)}`,
+        onclick: () => this.remove(t) }, '×'))),
+      all.length > 1 ? el('button', { type: 'button', class: 'btn ghost small', onclick: () => {
+        this.active.clear(); this.renderApplied(); this.onChange();
+      } }, 'Clear all') : null);
+  }
+
+  // kept for callers: re-render after outside changes
+  render() { this.renderApplied(); }
 }
+
+/* ----- your own tags: add / remove on one or many photos ----------------------------------------------------- */
+
+const TagEditor = {
+  onChange: null,  // the page's reload, set by selectionBar()
+  async open(photos) {
+    if (!photos.length) return;
+    let known = [];
+    try { known = (await api('GET', '/api/tags')).tags; } catch (e) { /* suggestions are optional */ }
+    const mine = (p) => (p.tags || []).filter(([k]) => k === 'tag').map(([, v]) => v);
+    const current = el('div', { class: 'tag-applied tag-current' });
+    const input = el('input', { type: 'text', class: 'tag-search', placeholder: 'Add a tag: type, then Enter',
+      autocomplete: 'off', spellcheck: 'false', maxlength: '40', 'aria-label': 'Add a tag' });
+    const list = el('ul', { class: 'tag-suggest', role: 'listbox', hidden: true });
+    const err = el('div', { class: 'error', hidden: true });
+    let hi = 0, shown = [], changed = false;
+    const n = photos.length;
+    const d = el('dialog', { class: 'modal tag-editor' },
+      el('form', { method: 'dialog', class: 'stack' },
+        el('h2', { text: n === 1 ? `Tags: ${photos[0].name}` : `Tags for ${plural(n, 'photo')}` }),
+        current, el('div', { class: 'tag-search-wrap' }, input, list), err,
+        el('p', { class: 'hint', text: 'Only you see these: they are not written into the photos or shown on the site. They follow a photo wherever you move it.' }),
+        el('div', { class: 'row end' }, el('button', { class: 'btn primary', value: 'ok' }, 'Done'))));
+
+    async function apply(add, remove) {
+      err.hidden = true;
+      try {
+        const r = await api('POST', '/api/photos/tags', { photos: photos.map((p) => ({ area: p.area, rel: p.rel })), add, remove });
+        r.photos.forEach((x, i) => { photos[i].tags = x.tags.map((t) => ['tag', t]).concat((photos[i].tags || []).filter(([k]) => k !== 'tag')); });
+        for (const t of add) if (!known.some((k) => k.tag.toLowerCase() === t.toLowerCase())) known.push({ tag: t, photos: 1 });
+        changed = true;
+        try { known = (await api('GET', '/api/tags')).tags; } catch (e) { /* keep the old list */ }
+        draw();
+        suggest();
+      } catch (ex) { err.textContent = ex.message; err.hidden = false; }
+    }
+    function draw() {
+      const counts = new Map();
+      for (const p of photos) for (const t of mine(p)) counts.set(t, (counts.get(t) || 0) + 1);
+      const tags = [...counts].sort((a, b) => a[0].localeCompare(b[0]));
+      fill(current, ...(tags.length ? tags.map(([t, c]) => el('span', { class: 'chip' + (c === n ? ' on' : ' partial'),
+        title: c === n ? '' : `On ${c} of ${n}: click to add it to all` },
+        c === n ? t : el('button', { type: 'button', class: 'chip-add', onclick: () => apply([t], []) }, t, el('span', { class: 'chip-count', text: ` ${c}/${n}` })),
+        el('button', { type: 'button', class: 'chip-x', 'aria-label': `Remove ${t}`, onclick: () => apply([], [t]) }, '×')))
+        : [el('span', { class: 'muted', text: n === 1 ? 'No tags yet.' : 'None of these photos has a tag yet.' })]));
+    }
+    function suggest() {
+      const q = input.value.trim();
+      const each = photos.map(mine);  // tags already on every photo aren't suggested again
+      const have = new Set((each[0] || []).filter((t) => each.every((ts) => ts.includes(t))).map((t) => t.toLowerCase()));
+      let opts = known.filter((k) => !have.has(k.tag.toLowerCase()));
+      if (q) opts = opts.map((k) => ({ k, s: fuzzyScore(q, k.tag) })).filter((x) => x.s).sort((a, b) => b.s - a.s).map((x) => x.k);
+      else opts = opts.sort((a, b) => b.photos - a.photos);
+      shown = opts.slice(0, 12);
+      const exact = q && known.some((k) => k.tag.toLowerCase() === q.toLowerCase());
+      const items = shown.map((k) => ({ label: k.tag, count: k.photos, value: k.tag }));
+      if (q && !exact) items.push({ label: `Add "${q}"`, value: q, fresh: true });  // after the existing matches
+      shown = items;
+      hi = Math.min(hi, Math.max(0, items.length - 1));
+      list.hidden = !items.length;  // always shown in the editor: hiding it on blur moved the buttons mid-click
+      fill(list, ...items.map((it, i) => el('li', { class: 'tag-option' + (i === hi ? ' hi' : ''), role: 'option',
+        onmousedown: (e) => { e.preventDefault(); pick(it.value); } },
+        el('span', { class: 'tag-value', text: it.label }), it.fresh ? el('span', { class: 'tag-kind', text: 'new tag' }) : el('span', { class: 'chip-count', text: String(it.count) }))));
+    }
+    function pick(value) {
+      const t = String(value || '').trim();
+      if (!t) return;
+      input.value = ''; hi = 0;
+      apply([t], []);
+    }
+    input.addEventListener('input', () => { hi = 0; suggest(); });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (shown.length) { hi = (hi + (e.key === 'ArrowDown' ? 1 : -1) + shown.length) % shown.length; suggest(); }
+      } else if (e.key === 'Enter' || e.key === ',') {
+        e.preventDefault();
+        if (!list.hidden && shown[hi]) pick(shown[hi].value); else pick(input.value);
+      }
+    });
+    document.body.append(d);
+    d.addEventListener('close', () => { d.remove(); if (changed && TagEditor.onChange) TagEditor.onChange(); });
+    draw();
+    suggest();
+    d.showModal();
+    input.focus();
+  },
+};
 
 const Lightbox = {
   open(photos, p) {
     this.photos = photos.filter((x) => x.ready);
-    this.i = this.photos.indexOf(p);
+    this.i = this.photos.findIndex((x) => x.area === p.area && x.rel === p.rel);
     if (this.i < 0) return;
     this.dialog = $('[data-lightbox]');
     if (!this.dialog) return;
@@ -537,7 +748,14 @@ const Lightbox = {
     fill($('[data-lightbox-info]', this.dialog), 
       el('span', { text: p.name }), el('span', { text: `${p.w} × ${p.h}` }), el('span', { text: fmtBytes(p.size) }),
       p.hdr ? el('span', { class: 'badge hdr', text: 'HDR' }) : null, exif ? el('span', { text: exif }) : null,
-      el('span', { text: `${this.i + 1} / ${this.photos.length}` }));
+      el('span', { text: `${this.i + 1} / ${this.photos.length}` }),
+      el('span', { class: 'lightbox-tags' },
+        ...(p.tags || []).filter(([k]) => k === 'tag').map(([, t]) => el('span', { class: 'chip on', text: t })),
+        el('button', { class: 'btn ghost small', type: 'button', onclick: async () => {
+          await TagEditor.open([p]);
+          const d = document.querySelector('dialog.tag-editor');
+          if (d) d.addEventListener('close', () => { if (this.dialog.open) this.show(); });
+        } }, (p.tags || []).some(([k]) => k === 'tag') ? 'Edit tags' : 'Add tags')));
   },
 };
 
@@ -557,6 +775,7 @@ async function galleryOptions(select, exclude = '') {
 
 function selectionBar(grid, { onDone, galleryRel = '', onCover } = {}) {
   const bar = $('[data-selbar]');
+  TagEditor.onChange = onDone;
   const count = $('[data-selcount]');
   const target = $('[data-move-target]');
   galleryOptions(target, galleryRel).catch(fail);
@@ -565,6 +784,8 @@ function selectionBar(grid, { onDone, galleryRel = '', onCover } = {}) {
     count.textContent = plural(sel.length, 'photo') + ' selected';
     const cover = $('[data-act="cover"]', bar);
     if (cover) cover.hidden = sel.length !== 1;
+    const links = $('[data-act="links"]', bar);  // only photos the site publishes have an address
+    if (links) links.hidden = !sel.some((p) => p.link);
   };
   bar.addEventListener('click', async (e) => {
     const act = e.target.closest('[data-act]')?.dataset.act;
@@ -573,6 +794,13 @@ function selectionBar(grid, { onDone, galleryRel = '', onCover } = {}) {
     const photos = sel.map((p) => ({ area: p.area, rel: p.rel }));
     try {
       if (act === 'clear') { grid.clear(); return; }
+      if (act === 'share') { ShareDialog.open({ photos: sel }); return; }
+      if (act === 'tags') { TagEditor.open(sel); return; }
+      if (act === 'links') {
+        const urls = sel.filter((p) => p.link).map((p) => p.link);
+        toast((await copyText(urls.join('\n'))) ? `Copied ${plural(urls.length, 'link')}` : "Couldn't copy: your browser blocked it", 'ok');
+        return;
+      }
       if (act === 'move') {
         let dest = target.value;
         if (!dest) { toast('Choose a gallery first.'); target.focus(); return; }
@@ -678,7 +906,14 @@ const ShareDialog = {
       if (exp) data.expires = exp;
       if (fd.get('password')) data.password = fd.get('password');
       let r;
-      if (this.editing) {
+      if (this.quick) {
+        const name = String(fd.get('gallery_title') || '').trim();
+        if (!name) throw new Error('Give the new gallery a name.');
+        r = await api('POST', '/api/quickshare', { ...data, gallery_title: name, rel: String(fd.get('rel') || '').trim(),
+          photos: this.quick.map((p) => ({ area: p.area, rel: p.rel })) });
+        toast(`${plural(r.moved.moved.length, 'photo')} moved to ${r.gallery}`, 'ok');
+        this.showLink(r.share, true);
+      } else if (this.editing) {
         if (fd.get('remove_password')) data.remove_password = true;
         r = await api('PATCH', `/api/shares/${encodeURIComponent(this.editing.id)}`, data);
         toast('Share updated', 'ok');
@@ -693,20 +928,39 @@ const ShareDialog = {
       return false;
     });
     if (this.linkDialog) {
+      const mail = $('[data-email-link]', this.linkDialog);
+      if (mail) mail.addEventListener('click', () => { this.linkDialog.close(); emailShare(this.linkShare); });
       $('[data-copy-link]', this.linkDialog).addEventListener('click', async () => {
         const input = $('[data-link-input]', this.linkDialog);
         toast((await copyText(input.value, input)) ? 'Link copied' : 'Select the link and copy it', 'ok');
       });
     }
   },
-  async open({ share = null, gallery = '' } = {}) {
+  async open({ share = null, gallery = '', photos = null } = {}) {
     const form = $('form', this.dialog);
     form.reset();
     $('[data-error]', this.dialog).hidden = true;
     $('[data-expiry-date]', this.dialog).hidden = true;
     this.editing = share;
-    $('[data-share-heading]', this.dialog).textContent = share ? 'Edit share' : 'Share with a client';
-    $('[data-share-gallery-row]', this.dialog).hidden = !!share || !!gallery;
+    this.quick = photos;  // quick share: these Inbox photos become a new private gallery
+    $('[data-share-heading]', this.dialog).textContent = share ? 'Edit share' : photos ? 'Share these photos' : 'Share with a client';
+    $('[data-share-gallery-row]', this.dialog).hidden = !!share || !!gallery || !!photos;
+    const quickRows = $('[data-quick-rows]', this.dialog);
+    if (quickRows) {
+      quickRows.hidden = !photos;
+      if (photos) {
+        $('[data-quick-count]', this.dialog).textContent = `${plural(photos.length, 'photo')} from the Inbox go into a new private gallery, and you get a share link for it.`;
+        const rel = $('[data-quick-rel]', this.dialog);
+        rel.placeholder = 'shared/…';
+        form.elements.gallery_title.oninput = () => { rel.placeholder = 'shared/' + slugify(form.elements.gallery_title.value); };
+        form.elements.title.placeholder = '(the gallery name)';
+        form.elements.expires.options[0].textContent = 'Site default';
+        this.dialog.showModal();
+        form.elements.gallery_title.focus();
+        return;
+      }
+      form.elements.title.placeholder = '(the gallery title)';
+    }
     $('[data-remove-password]', this.dialog).hidden = !(share && share.password);
     form.elements.password.placeholder = share && share.password ? 'Leave empty to keep the current one' : 'Link alone opens it';
     const select = $('[data-share-gallery]', this.dialog);
@@ -728,6 +982,9 @@ const ShareDialog = {
   },
   showLink(share, fresh = false) {
     if (!this.linkDialog) return;
+    this.linkShare = share;
+    const mail = $('[data-email-link]', this.linkDialog);
+    if (mail) mail.hidden = !EMAIL_ON || !share.full_url;
     $('[data-link-input]', this.linkDialog).value = share.url;
     $('[data-link-pw]', this.linkDialog).hidden = !share.password;
     $('[data-link-note]', this.linkDialog).textContent = (fresh ? 'Created. ' : '') +
@@ -737,6 +994,53 @@ const ShareDialog = {
     $('[data-link-input]', this.linkDialog).select();
   },
 };
+
+/* ----- email a share's link ------------------------------------------------------------------------------ */
+
+const EMAIL_ON = document.body.hasAttribute('data-email');
+
+function emailShare(sh) {
+  const to = el('input', { name: 'to', type: 'text', inputmode: 'email', autocomplete: 'email', required: true,
+    placeholder: 'client@example.com, another@example.com' });
+  const msg = el('textarea', { name: 'message', rows: '4', maxlength: '4000', placeholder: 'A note for them (optional)' });
+  const err = el('div', { class: 'error', hidden: true });
+  const send = el('button', { class: 'btn primary', value: 'ok' }, 'Send');
+  const d = el('dialog', { class: 'modal' },
+    el('form', { method: 'dialog', class: 'stack' },
+      el('h2', { text: 'Email the link' }),
+      el('p', { class: 'muted', text: `"${sh.title || sh.gallery}": each person gets their own email with the full link.` +
+        (sh.password ? ' The password is not included: send it separately.' : '') }),
+      el('label', {}, 'To', to), el('label', {}, 'Message', msg), err,
+      el('div', { class: 'row end' }, el('button', { class: 'btn ghost', value: 'cancel', formnovalidate: true }, 'Cancel'), send)));
+  document.body.append(d);
+  d.addEventListener('close', () => d.remove());
+  $('form', d).addEventListener('submit', async (e) => {
+    if (e.submitter && e.submitter.value === 'cancel') return;
+    e.preventDefault();
+    send.disabled = true; err.hidden = true; send.textContent = 'Sending…';
+    try {
+      const r = await api('POST', `/api/shares/${encodeURIComponent(sh.id)}/email`, { to: to.value, message: msg.value });
+      toast(`Sent to ${r.sent.join(', ')}`, 'ok');
+      d.close();
+    } catch (ex) {
+      err.textContent = ex.message; err.hidden = false;
+    } finally { send.disabled = false; send.textContent = 'Send'; }
+  });
+  d.showModal();
+  to.focus();
+}
+
+// Settings → Email: send a test message with the saved settings.
+function emailTest() {
+  const to = el('input', { type: 'text', inputmode: 'email', placeholder: 'you@example.com', 'aria-label': 'Send a test to' });
+  return el('div', { class: 'row wrap' }, to, el('button', { class: 'btn', type: 'button', onclick: async (e) => {
+    e.target.disabled = true;
+    try {
+      const r = await api('POST', '/api/email/test', { to: to.value });
+      toast(`Test sent to ${r.sent.join(', ')}`, 'ok');
+    } catch (ex) { fail(ex); } finally { e.target.disabled = false; }
+  } }, 'Send a test'));
+}
 
 function shareCard(sh, { onChange, showGallery = true } = {}) {
   const ended = sh.status !== 'active';
@@ -754,6 +1058,7 @@ function shareCard(sh, { onChange, showGallery = true } = {}) {
       e.target.blur();
     } }, 'Copy link'),
     el('button', { class: 'btn small ghost', type: 'button', onclick: () => ShareDialog.showLink(sh) }, 'Show link'),
+    EMAIL_ON ? el('button', { class: 'btn small ghost', type: 'button', onclick: () => emailShare(sh) }, 'Email') : null,
     el('button', { class: 'btn small ghost', type: 'button', onclick: () => ShareDialog.open({ share: sh }) }, 'Edit'),
     el('button', { class: 'btn small danger', type: 'button', onclick: async () => {
       if (!(await confirmDialog(`Revoke "${sh.title || sh.gallery}"? Its files are deleted from the bucket and the link stops working. This can't be undone.`, 'Revoke', true))) return;
@@ -860,6 +1165,7 @@ Pages.inbox = () => {
   }
 
   selectionBar(grid, { onDone: load });
+  ShareDialog.init(() => { grid.clear(); load(); });
   const tagBox = $('[data-tagbar]');
   const tagbar = new TagBar(tagBox, { defaultSort: 'Inbox order', onChange: render });
   grid.tagbar = tagbar;
@@ -1321,7 +1627,8 @@ Pages.settings = () => {
     fill(box, ...r.schema.filter((s) => s.source === 'admin').map((s) => el('section', { class: 'card stack', id: s.id },
       el('h2', { text: s.title }), s.help ? el('p', { class: 'muted', text: s.help }) : null,
       s.id === 'publish' ? s3info : null,
-      ...s.fields.map((f) => field(f, r.values[f.key])))));
+      ...s.fields.map((f) => field(f, r.values[f.key])),
+      s.id === 'email' ? emailTest() : null)));
     const p = r.paths;
     fill($('[data-paths]'), kv([['Library', p.library], ['Inbox', p.inbox], ['Trash', p.trash], ['Ingest folder', p.ingest || '(off)'],
       ['Archive folder', p.archive || '(off: set ARCHIVE_DIR)'], ['App data', p.data], ['Config', p.config]]));

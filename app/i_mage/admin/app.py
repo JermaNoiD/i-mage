@@ -51,6 +51,8 @@ class Services:
         self.previews = Previews(cfg.data_dir)
         self.ws = Workspace(cfg, self.settings, self.previews)
         self.shares = ShareStore(cfg.data_dir)
+        from ..tags import TagStore
+        self.tags = TagStore(cfg.data_dir)
         self.site = SiteSettings(cfg.config_dir)
         self.preview_dir = os.path.join(cfg.data_dir, 'preview')
         self.ingester = Ingester(self.ws, self.settings, on_change=self.state.touch)
@@ -59,6 +61,8 @@ class Services:
         # Jobs run the command line in a subprocess: hand it the admin's own settings.
         self.jobs.env_hook = lambda: {'PUBLISH_WORKERS': str(self.settings.get('publish.workers'))}
         self.throttle = Throttle()
+        from ..mail import Mailer
+        self.mailer = Mailer(self.settings, cfg.smtp_password)
         if start:
             self.previews.start()
             self.ingester.start()
@@ -185,6 +189,7 @@ def create_app(cfg: Config | None = None, services: Services | None = None, star
     @app.context_processor
     def _globals():
         return {'version': __version__, 'user': g.get('user'), 'csrf': session.get('csrf', ''),
+                'email_on': svc.mailer.enabled,
                 'cfg': cfg, 'asset': _asset_url, 'photo_accept': ','.join(PHOTO_EXTENSIONS),
                 'photo_labels': LABELS.replace('JPEG, ', '')}
 

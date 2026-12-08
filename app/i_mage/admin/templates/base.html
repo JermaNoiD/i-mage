@@ -9,7 +9,7 @@
 <link rel="stylesheet" href="{{ asset('admin.css') }}">
 <script src="{{ asset('admin.js') }}" defer></script>
 </head>
-<body data-page="{{ page|default('') }}"{% block body_attrs %}{% endblock %}>
+<body data-page="{{ page|default('') }}"{% if email_on %} data-email{% endif %}{% block body_attrs %}{% endblock %}>
 {% if user %}
 <header class="topbar">
   <a class="brand" href="{{ url_for('inbox') }}">I-Mage</a>

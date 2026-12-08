@@ -82,3 +82,34 @@ const hexToBytes = h => Uint8Array.from(h.match(/../g).map(x => parseInt(x, 16))
     out = json.loads(res.stdout)
     assert out == {'name': case['name'], 'plainOk': True, 'swapRejected': True, 'wrongIdRejected': True,
                    'wrongPwRejected': True}
+
+
+@pytest.mark.skipif(NODE is None, reason='node not installed')
+def test_js_zip_writer_makes_valid_zips(tmp_path):
+    """The share page's streaming zip (IMageZip.Writer) is readable by Python's zipfile, byte for byte."""
+    import zipfile
+    files = {'IMG_0001.jpg': os.urandom(300_000), 'café — ñ.jpg': os.urandom(17), 'empty.jpg': b''}
+    for i, (name, data) in enumerate(files.items()):
+        (tmp_path / f'in{i}').write_bytes(data)
+    script = f"""
+      require({json.dumps(os.path.abspath(JS))});
+      const fs = require('fs');
+      (async () => {{
+        const fd = fs.openSync({json.dumps(str(tmp_path / 'out.zip'))}, 'w');
+        const z = new globalThis.IMageZip.Writer(async (u8) => {{ fs.writeSync(fd, u8); }});
+        const names = {json.dumps(list(files))};
+        for (let i = 0; i < names.length; i++) {{
+          const data = fs.readFileSync({json.dumps(str(tmp_path))} + '/in' + i);
+          await z.begin(names[i]);
+          for (let o = 0; o < data.length; o += 65536) await z.data(data.subarray(o, o + 65536));
+          await z.end();
+        }}
+        await z.finish(); fs.closeSync(fd);
+      }})();
+    """
+    subprocess.run([NODE, '-e', script], check=True, timeout=60)
+    with zipfile.ZipFile(tmp_path / 'out.zip') as zf:
+        assert zf.testzip() is None
+        assert zf.namelist() == list(files)
+        for name, data in files.items():
+            assert zf.read(name) == data

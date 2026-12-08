@@ -1,6 +1,12 @@
 <dialog class="modal" data-share-dialog>
   <form method="dialog" class="stack" data-share-form>
     <h2 data-share-heading>Share with a client</h2>
+    <div class="stack" data-quick-rows hidden>
+      <p class="muted" data-quick-count></p>
+      <label>New gallery <input name="gallery_title" maxlength="120" placeholder="e.g. Smith family, May 2026"></label>
+      <label>Folder <input name="rel" spellcheck="false" autocapitalize="none" data-quick-rel>
+        <span class="hint">Where the photos go in your library. The gallery is private: only this share shows it, and it moves to the Outbox once the share ends.</span></label>
+    </div>
     <label data-share-gallery-row>Gallery <select name="gallery" data-share-gallery></select></label>
     <label>Title for the client <input name="title" maxlength="120" placeholder="(the gallery title)"></label>
     <label>Expires <select name="expires">
@@ -26,6 +32,6 @@
     <p class="muted">The key is the part after <code>#</code>: anyone with the whole link can open the gallery<span data-link-pw> (plus the password)</span>.</p>
     <input class="mono" readonly data-link-input>
     <p class="hint" data-link-note></p>
-    <div class="row end"><button class="btn" type="button" data-copy-link>Copy</button><button class="btn primary" value="ok">Done</button></div>
+    <div class="row end"><button class="btn" type="button" data-email-link hidden>Email…</button><button class="btn" type="button" data-copy-link>Copy</button><button class="btn primary" value="ok">Done</button></div>
   </form>
 </dialog>
