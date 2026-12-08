@@ -2,6 +2,7 @@
 {% block title %}{{ gallery.title }} · {{ site.title }}{% endblock %}
 {% block description %}{{ gallery.settings.description or site.description }}{% endblock %}
 {% block body_class %}gallery-page{% endblock %}
+{% block head %}{% if not gallery.public %}<meta name="robots" content="noindex">{% endif %}{% endblock %}
 {% block crumbs %}<span class="crumb-sep" aria-hidden="true">/</span><span class="crumb">{{ gallery.title }}</span>{% endblock %}
 {% block main %}
 <h1 class="gallery-title">{{ gallery.title }}</h1>

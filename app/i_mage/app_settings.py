@@ -146,13 +146,21 @@ SITE_WATERMARK = Section('site-watermark', 'Watermark', 'site.yaml', (
 SITE_SECTIONS: tuple[Section, ...] = (SITE_GENERAL, SITE_LOOK, SITE_LOADING, SITE_SHARES, SITE_WATERMARK)
 SITE_FIELDS: dict[str, Field] = {f.key: f for s in SITE_SECTIONS for f in s.fields}
 
-SECTIONS: tuple[Section, ...] = (INBOX,)
+PUBLISH = Section('publish', 'S3 publishing', 'admin', (
+    Field('publish.workers', 'Parallel uploads', 'int', 16,
+          'How many files Publish uploads at once. Big galleries are thousands of small files (mostly zoom '
+          'tiles), so more at once is usually faster, up to what your S3 server keeps up with. The default '
+          'comes from PUBLISH_WORKERS.', min=1, max=64),
+))
+
+SECTIONS: tuple[Section, ...] = (INBOX, PUBLISH)
 FIELDS: dict[str, Field] = {f.key: f for s in SECTIONS for f in s.fields}
 
 
 class AppSettings:
-    def __init__(self, data_dir: str):
+    def __init__(self, data_dir: str, defaults: dict | None = None):
         self.path = os.path.join(data_dir, 'admin', 'settings.json')
+        self.defaults = dict(defaults or {})  # environment-driven defaults (e.g. PUBLISH_WORKERS)
         self._lock = threading.Lock()
         self._cache: dict | None = None
         self._mtime: float | None = None
@@ -173,12 +181,13 @@ class AppSettings:
 
     def get(self, key: str):
         f = FIELDS[key]
+        default = self.defaults.get(key, f.default)
         with self._lock:
-            value = self._load().get(key, f.default)
+            value = self._load().get(key, default)
         try:
             return f.clean(value)
         except SettingsError:
-            return f.default  # a hand-edited bad value falls back rather than breaking the admin
+            return default  # a hand-edited bad value falls back rather than breaking the admin
 
     def values(self) -> dict:
         return {k: self.get(k) for k in FIELDS}

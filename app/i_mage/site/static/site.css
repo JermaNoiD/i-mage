@@ -85,7 +85,7 @@ html.viewing, html.viewing body { overflow: hidden; }
 .viewer { position: fixed; inset: 0; z-index: 50; background: var(--viewer-bg); color: #f2f2f2; }
 .viewer[hidden] { display: none; }
 .v-stage { position: absolute; inset: 0; overflow: hidden; touch-action: none; cursor: zoom-in; user-select: none; -webkit-user-select: none; }
-.viewer.zoomed .v-stage { cursor: grab; }
+.viewer.zoomed .v-stage { cursor: zoom-out; }  /* a click zooms back out; dragging pans */
 .viewer.dragging .v-stage { cursor: grabbing; }
 .v-layer { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
 .v-layer img, .v-tiles { position: absolute; inset: 0; width: 100%; height: 100%; }

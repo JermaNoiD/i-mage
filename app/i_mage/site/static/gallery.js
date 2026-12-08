@@ -265,7 +265,7 @@
     }
 
     /* ----- input ----- */
-    var pointers = {}, gesture = null, lastTap = 0, lastTapX = 0, lastTapY = 0;
+    var pointers = {}, gesture = null, lastTap = 0, lastTapX = 0, lastTapY = 0, lastClick = 0;
     function pts() { return Object.keys(pointers).map(function (k) { return pointers[k]; }); }
     stage.addEventListener('pointerdown', function (e) {
       if (e.button !== 0) return;
@@ -326,13 +326,17 @@
       }
       if (!g.moved && e.type === 'pointerup') {
         var now = performance.now(), px = e.clientX - rect.left, py = e.clientY - rect.top;
-        if (now - lastTap < 320 && Math.abs(px - lastTapX) < 30 && Math.abs(py - lastTapY) < 30) {
+        if (e.pointerType === 'mouse') {
+          // Mouse: one click zooms in at that point (the cursor says so), the next zooms back out. A double
+          // click counts once, so it never zooms in and straight back out.
+          if (now - lastClick > 350) toggleZoom(px, py);
+          lastClick = now;
+        } else if (now - lastTap < 320 && Math.abs(px - lastTapX) < 30 && Math.abs(py - lastTapY) < 30) {
           lastTap = 0; toggleZoom(px, py);
         } else {
           lastTap = now; lastTapX = px; lastTapY = py;
-          if (e.pointerType !== 'mouse') {  // single tap on touch: show/hide the controls
-            setTimeout(function () { if (lastTap === now) root.classList.toggle('chrome-off'); }, 330);
-          }
+          // single tap on touch: show/hide the controls
+          setTimeout(function () { if (lastTap === now) root.classList.toggle('chrome-off'); }, 330);
         }
       }
     }

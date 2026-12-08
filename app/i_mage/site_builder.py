@@ -154,7 +154,8 @@ class SiteBuilder:
                                keep_trailing_newline=True)
 
     def public_galleries(self) -> list[Gallery]:
-        return [g for g in self.library.galleries() if g.public and g.photos]
+        """Every gallery the site publishes: public (on the home page) and unlisted (only by its address)."""
+        return [g for g in self.library.galleries() if g.published and g.photos]
 
     def public_photos(self) -> list[Photo]:
         return [p for g in self.public_galleries() for p in g.photos]
@@ -261,8 +262,9 @@ class SiteBuilder:
             objects[f'{g.slug}/index.html'] = self._page('gallery.html', f'{g.slug}/index.html', '../' * depth, assets,
                                                          gallery=g, photos=card['photos'], cover=card['cover'],
                                                          data=self._data(card['photos']))
-        objects['index.html'] = self._page('home.html', 'index.html', '', assets, cards=cards,
-                                           cover=cards[0]['cover'] if cards else None)
+        listed = [c for c in cards if c['gallery'].public]  # unlisted galleries stay off the home page
+        objects['index.html'] = self._page('home.html', 'index.html', '', assets, cards=listed,
+                                           cover=listed[0]['cover'] if listed else None)
         # Served by the proxy for any missing path, at any depth, so its links are root-absolute.
         objects['404.html'] = self._page('404.html', '404.html', '/', assets)
         objects[MARKER] = Obj(MARKER, 'application/json', 'no-store',
@@ -287,17 +289,68 @@ class SiteBuilder:
         text = json.dumps({'photos': photos}, separators=(',', ':'), ensure_ascii=False)
         return text.replace('<', '\\u003c')  # nothing can end or confuse the <script> block (</script>, <!--)
 
-    def _page(self, template: str, key: str, root: str, assets: dict, **ctx) -> Obj:
+    def _page(self, template: str, key: str, root: str, assets: dict, card: dict | None = None,
+              asset_prefix: str = '', **ctx) -> Obj:
+        """Render a page. `key` is its path from the site root (for og:url); `asset_prefix` is where `assets`
+        live relative to the site root ('shares/' for share pages). `card` overrides the link-preview card."""
         site = self.site
-        og_image = ''
-        cover = ctx.get('cover')
-        if cover and site.base_url:
-            width = max([w for w in cover['ws'] if w <= 1600] or cover['ws'][:1])
-            og_image = f'{site.base_url}/{cover["p"]}w{width}.jpg'
         page_url = f'{site.base_url}/{key[:-len("index.html")]}' if site.base_url else ''
-        text = self.env.get_template(template).render(site=site, root=root, assets=assets, og_image=og_image,
-                                                      page_url=page_url, srcset=_srcset, **ctx)
+        card = dict(self.card(ctx.get('cover'), assets, asset_prefix), **(card or {}))
+        text = self.env.get_template(template).render(site=site, root=root, assets=assets, card=card,
+                                                      page_url=page_url, srcset=_srcset, accent=self.accent(),
+                                                      **ctx)
         return Obj(key, 'text/html; charset=utf-8', REVALIDATE, data=text.encode())
+
+    # ----- link previews -----------------------------------------------------------------------------
+
+    def card(self, cover: dict | None, assets: dict, asset_prefix: str = '') -> dict:
+        """Link-preview picture: the cover photo (large card), else the loading-screen logo (small card).
+        Previews need absolute URLs, so there is no picture without base_url."""
+        site = self.site
+        if not site.base_url:
+            return {}
+        if cover:
+            width = max([w for w in cover['ws'] if w <= 1600] or cover['ws'][:1])
+            return {'image': f'{site.base_url}/{cover["p"]}w{width}.jpg', 'image_w': width,
+                    'image_h': max(1, round(width * cover['h'] / cover['w'])), 'image_type': 'image/jpeg',
+                    'image_alt': cover.get('t') or cover.get('c') or site.title, 'large': True}
+        return self.logo_card(assets, asset_prefix)
+
+    def logo_card(self, assets: dict, asset_prefix: str = '') -> dict:
+        logo = self.site.loading.logo
+        if not (self.site.base_url and logo and assets.get('logo')) or logo.lower().endswith('.svg'):
+            return {}  # link-preview apps don't show SVG
+        info = _image_info(self.site.asset(logo))
+        if not info:
+            return {}
+        w, h, mime = info
+        return {'image': f'{self.site.base_url}/{asset_prefix}{assets["logo"]}', 'image_w': w, 'image_h': h,
+                'image_type': mime, 'image_alt': self.site.title, 'large': False}
+
+    def accent(self) -> str:
+        """The theme's --accent (custom CSS wins), for theme-color: Discord colours its embed with it."""
+        found = ''
+        files = [self.site.theme_file()]
+        if self.site.custom_css:
+            files.append(os.path.join(self.site.config_dir, self.site.custom_css))
+        for path in files:
+            try:
+                text = open(path, encoding='utf-8').read()
+            except OSError:
+                continue
+            for m in re.finditer(r'--accent\s*:\s*(#[0-9a-fA-F]{3,8})\b', text):
+                found = m.group(1)
+        return found
+
+
+def _image_info(path: str):
+    """(width, height, mime) of an image file, or None."""
+    from PIL import Image
+    try:
+        with Image.open(path) as im:
+            return im.size[0], im.size[1], Image.MIME.get(im.format, 'image/png')
+    except Exception:
+        return None
 
 
 def _srcset(photo: dict, root: str) -> str:

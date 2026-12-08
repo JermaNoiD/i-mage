@@ -80,6 +80,7 @@ class Share:
     password: bool = False
     revoked: str | None = None
     note: str = ''  # admin-only label, never published
+    preview: bool = False  # link previews show the title and the cover (unencrypted); off = a branded card only
 
     def expired(self, now: datetime | None = None) -> bool:
         return bool(self.expires) and datetime.fromisoformat(self.expires) <= (now or now_utc())
@@ -149,12 +150,13 @@ class ShareStore:
         return matches[0]
 
     def create(self, gallery: str, expires: str | None, downloads: str = 'default', password: str | None = None,
-               title: str = '', note: str = '') -> Share:
+               title: str = '', note: str = '', preview: bool = False) -> Share:
         if downloads not in ('default', 'yes', 'no'):
             raise ShareError('downloads must be default, yes or no')
         share = Share(id=new_share_id(), gallery=gallery, created=now_utc().isoformat(),
                       link=sc.b64u(secrets.token_bytes(32)), content=sc.b64u(secrets.token_bytes(32)), meta={},
-                      expires=expires, downloads=downloads, title=title.strip(), note=note.strip())
+                      expires=expires, downloads=downloads, title=title.strip(), note=note.strip(),
+                      preview=bool(preview))
         share.set_secret(password)
         self.save(share)
         return share
@@ -234,7 +236,7 @@ class ShareBuilder:
             self._share(share, galleries[share.id], assets, objects)
         for share in everything:
             if not share.active(now):  # only the generic page stays: it tells the client the gallery ended
-                objects[f'{share.id}/index.html'] = self._page(share, assets)
+                objects[f'{share.id}/index.html'] = self._page(share, assets, None)
         objects[SHARES_MARKER] = Obj(SHARES_MARKER, 'application/json', NO_STORE, data=b'{"app":"i-mage"}')
         return objects
 
@@ -251,6 +253,7 @@ class ShareBuilder:
             objects[key] = EncObj(key, 'application/octet-stream', IMMUTABLE, keys=keys, logical=logical, **kw)
 
         wm = self.sb.watermark_for(gallery)
+        cover_entry = None
         for photo in gallery.photos:
             e = self.sb._photo_entry(photo, ids, wm)
             m = e['manifest']
@@ -265,6 +268,8 @@ class ShareBuilder:
                         add(f't/{ck}/{lv["level"]}/{c}_{r}', path=os.path.join(folder, 'tiles', str(lv['level']), f'{c}_{r}.jpg'))
             entry = self.sb.photo_json(e)
             entry['ck'] = ck
+            if cover_entry is None or (gallery.cover and photo.name == gallery.cover.name):
+                cover_entry = (e, folder)
             if downloads:
                 size = os.path.getsize(photo.path)
                 chunks = max(1, -(-size // CHUNK))
@@ -281,9 +286,29 @@ class ShareBuilder:
                                              logical='index', plain=json.dumps(index, separators=(',', ':')).encode())
         objects[f'{base}meta.json'] = Obj(f'{base}meta.json', 'application/json', NO_STORE,
                                           data=json.dumps(share.meta, sort_keys=True).encode())
-        objects[f'{base}index.html'] = self._page(share, assets)
+        card = None
+        if share.preview and cover_entry and site.base_url:
+            # Opted in: the title and one cover image are published unencrypted for link-preview apps.
+            e, folder = cover_entry
+            m = e['manifest']
+            w = max([x for x in m['widths'] if x['width'] <= 1200] or m['widths'][:1], key=lambda x: x['width'])
+            objects[f'{base}preview.jpg'] = Obj(f'{base}preview.jpg', 'image/jpeg', NO_STORE,
+                                                path=os.path.join(folder, w['file']))
+            card = {'title': share.title or gallery.title,
+                    'description': gallery.settings.description or f'Photos shared by {site.title}',
+                    'image': f'{site.base_url}/{SHARES_PREFIX}{base}preview.jpg', 'image_w': w['width'],
+                    'image_h': w['height'], 'image_type': 'image/jpeg', 'image_alt': share.title or gallery.title,
+                    'large': True}
+        objects[f'{base}index.html'] = self._page(share, assets, card)
 
-    def _page(self, share: Share, assets: dict) -> Obj:
-        page = self.sb._page('share.html', f'{SHARES_PREFIX}{share.id}/index.html', '../', assets)
+    def _page(self, share: Share, assets: dict, card: dict | None) -> Obj:
+        """The share's page. Its link preview is a branded card (site name + logo) unless the share opted in to
+        showing its title and cover (`card`); an ended share never shows them."""
+        site = self.sb.site
+        branded = {'title': f'Private gallery · {site.title}',
+                   'description': f'{site.title} shared a private photo gallery with you. Open the full link to see it.'}
+        branded.update(self.sb.logo_card(assets, SHARES_PREFIX))
+        page = self.sb._page('share.html', f'{SHARES_PREFIX}{share.id}/index.html', '../', assets,
+                             card=card or branded, asset_prefix=SHARES_PREFIX)
         page.key, page.cache = f'{share.id}/index.html', NO_STORE
         return page

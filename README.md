@@ -124,7 +124,7 @@ message.
 - **Library**: plain folders. Every folder of photos is a gallery, set up with an optional `gallery.yaml`.
 - **Renditions**: each photo at several widths, so the browser picks a sharp size for the screen, plus the
   deep-zoom tiles. Every file keeps the original's gain map, colour profile and HDR settings.
-- **Public site**: a static site built from the public galleries only. It has a justified photo grid, a
+- **Public site**: a static site built from the public and unlisted galleries only. It has a justified photo grid, a
   full-screen viewer with deep zoom down to 100%, CSS themes, a fade-in loading screen and optional
   watermarks.
 - **Encrypted client shares**: a private link per client gallery. It is end-to-end encrypted, with an
@@ -152,7 +152,7 @@ library/
 ```yaml
 title: Smith Wedding
 description: June 2026, Edinburgh
-visibility: private      # public | private (default: private, so new folders never go public by accident)
+visibility: private      # public | unlisted | private (default: private, so new folders never go public by accident)
 downloads: default       # default | yes | no: whether clients may download originals
 sort: name               # name | taken | manual
 order: [first.jpg, second.jpg]   # used with sort: manual
@@ -160,6 +160,12 @@ cover: first.jpg
 theme: ''                # theme name (default: the site theme)
 watermark: false         # burn the site's watermark into this gallery's photos
 ```
+
+**Visibility:** `public` galleries are on the site and listed on its home page. `unlisted` galleries are on the
+site too, but only people with the gallery's address find them: they're left off the home page and ask
+search engines not to index them. `private` galleries are only reachable through client shares. Switching
+between public and unlisted is instant (only pages change). Switching to or from private deletes or
+uploads the gallery's image files, because a private gallery must not stay in the bucket.
 
 Folders named `@eaDir`, `#recycle`, or starting with `.` or `_` are skipped. Photo titles and captions
 come from the photo's own metadata (`dc:title` and `dc:description`, as written by Lightroom, Capture One
@@ -186,8 +192,9 @@ means a stranger on your network can't claim the admin before you do. Forgot you
   changing, so a copy in progress is never picked up half-written. It is moved into the Inbox by default;
   Settings can switch that to copy instead. Anything that isn't a supported photo (raws included) is left
   where it is.
-- **Galleries**: create, rename (shares follow), set title, description, public/private, order, the
-  original-download default and the watermark, drag to reorder, pick a cover. Removing a gallery sends its
+- **Galleries**: create, rename (shares follow), set title, description, visibility (public, unlisted or
+  private), order, the original-download default and the watermark, drag to reorder, pick a cover. Each
+  gallery shows its photo count and the size of its originals. Removing a gallery sends its
   photos back to the Inbox. Nothing is deleted.
 - **Trash**: deleted photos go to `_trash/` in the library until you empty it from the Inbox page.
 - **Shares**: create, copy the link, edit (title, expiry, downloads, password) and revoke. Changes are
@@ -200,7 +207,8 @@ means a stranger on your network can't claim the admin before you do. Forgot you
   `site.yaml` (the previous version is kept as `site.yaml.bak`) and is checked exactly like a build, so a
   bad colour or a missing file is refused with a message. If `site.yaml` was edited by hand after the page
   loaded, the save stops instead of overwriting it. Comments in a hand-written `site.yaml` are not kept.
-- **Settings**: Inbox and ingest options and accounts.
+- **Settings**: Inbox and ingest options, S3 publishing (the bucket and the number of parallel uploads) and
+  accounts.
 
 The admin's own pages show small HDR previews (stored in `/data/previews/`). Sign-in uses a hashed
 password (scrypt), a signed HttpOnly cookie, CSRF protection on every change and throttling of failed
@@ -239,7 +247,7 @@ $I share create clients/smith-wedding                     # prints the link
 docker run --rm -it … ghcr.io/jermanoid/i-mage:latest share create clients/smith-wedding --password --expires 2027-01-31 --downloads no
 $I share list                                             # --all includes expired and revoked
 $I share link <id>                                        # the link again
-$I share update <id> --expires 14d                        # also --downloads, --password, --no-password, --title, --gallery
+$I share update <id> --expires 14d                        # also --downloads, --password, --no-password, --title, --gallery, --[no-]preview
 $I share revoke <id>                                      # deleted from the bucket right away
 ```
 
@@ -254,6 +262,11 @@ still show in HDR.
 - **Expiry** (`30d`, `6w`, `2027-01-31`, `never`; default from `site.yaml`): when a share expires or is
   revoked, its files are deleted from the bucket. Only a small generic page stays, telling the client the
   gallery has ended.
+- **Link previews**: by default a share link shows a "Private gallery" card with your site name and logo,
+  and nothing about the gallery. Preview apps never receive the key, so they can't read the encrypted
+  title or photos. Turn on **Show the title and cover in link previews** on a share (`--preview` on the
+  command line) to show its title and cover photo instead. Those two are then published unencrypted, so
+  anyone with the link, even without the key, can see them. They're removed when the share ends.
 - **Downloads**: whether clients may download originals. The share's setting wins, then the gallery's
   `downloads:`, then `site.yaml`. When downloads are off, the originals are not uploaded at all.
   Public galleries never include originals.
@@ -322,6 +335,12 @@ photos. The logo must be a PNG or WebP (a transparent background works best); SV
 loading screen. Changing the logo or any setting makes new image files on the next publish, and the old
 ones are removed from the bucket.
 
+**Link previews:** pasted links show a card in Messages, Discord, Slack, X and the like. A gallery link
+shows its cover photo, title and description; the home page and other pages without a cover show your
+loading-screen logo (PNG, WebP or JPEG; preview apps don't show SVG). Every page also gets your logo as the
+browser-tab icon and your theme's `--accent` colour, which Discord uses for the embed's stripe. Pictures
+need `base_url` (or `S3_PUBLIC_URL`), because preview apps only follow full addresses.
+
 **Viewer:** use arrow keys, swipe or the side buttons to move between photos. Double-click or
 double-tap, scroll, pinch, or press `1` to zoom to 100%; `0` fits the photo again. Press `i` for details
 and `Esc` to close. Each photo has its own link (`/portfolio/#scotland-0213`). Every pixel is drawn by
@@ -343,7 +362,7 @@ an `<img>` (never a canvas), because browsers only render HDR in images.
 | `S3_KEY` / `S3_SECRET` | | Credentials with write access to that bucket |
 | `S3_REGION` | `us-east-1` | |
 | `S3_PUBLIC_URL` | | Where visitors reach the site, when it isn't the S3 address. Example: upload to `http://s3.lan:9000`, publish as `https://photos.example.com`. Used for share links and link previews. `base_url` in `site.yaml` (Site → Address) overrides it. |
-| `PUBLISH_WORKERS` | `16` | Parallel uploads |
+| `PUBLISH_WORKERS` | `16` | Parallel uploads (1-64). The admin's Settings → S3 publishing overrides it for jobs it starts. |
 | `INBOX_DIR` / `TRASH_DIR` | `<library>/_inbox` / `<library>/_trash` | Admin: new and deleted photos. Same disk as the library, so moves are instant. |
 | `INGEST_DIR` | (off) | Admin: a drop folder to watch |
 | `ADMIN_PORT` / `ADMIN_BIND` | `8090` / `0.0.0.0` | |

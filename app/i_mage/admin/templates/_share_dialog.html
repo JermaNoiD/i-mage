@@ -13,6 +13,8 @@
     <label>Password (optional) <input name="password" type="password" autocomplete="new-password" minlength="8" placeholder="Link alone opens it">
       <span class="hint">With a password, the link and the password are both needed.</span></label>
     <label data-remove-password hidden class="check"><input type="checkbox" name="remove_password"> Remove the password</label>
+    <label class="check"><input type="checkbox" name="preview"> Show the title and cover in link previews</label>
+    <span class="hint">Messages, Discord and the like then show the gallery's title and cover photo. Those two are published unencrypted, so anyone with the link, even without the key, can see them. Off: a "Private gallery" card with your logo.</span>
     <label>Private note <input name="note" maxlength="200" placeholder="Only you see this"></label>
     <div class="error" data-error hidden></div>
     <div class="row end"><button class="btn ghost" value="cancel" formnovalidate>Cancel</button><button class="btn primary" value="ok">Save</button></div>

@@ -9,13 +9,28 @@
 {% if desc %}<meta name="description" content="{{ desc }}">{% endif %}
 <meta name="color-scheme" content="{{ 'light' if site.theme == 'light' else 'dark' }}">
 <meta name="generator" content="I-Mage">
+{# Link previews (Messages, Discord, Slack, X …): crawlers never run JS, so everything is in the HTML. #}
+{% set card_title = card.title or self.title() %}
+{% set card_desc = card.description or desc %}
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="{{ site.title }}">
-<meta property="og:title" content="{{ self.title() }}">
-{% if desc %}<meta property="og:description" content="{{ desc }}">{% endif %}
+<meta property="og:title" content="{{ card_title }}">
+{% if card_desc %}<meta property="og:description" content="{{ card_desc }}">{% endif %}
 {% if page_url %}<meta property="og:url" content="{{ page_url }}">{% endif %}
-{% if og_image %}<meta property="og:image" content="{{ og_image }}">
-<meta name="twitter:card" content="summary_large_image">{% endif %}
+{% if card.image %}<meta property="og:image" content="{{ card.image }}">
+<meta property="og:image:type" content="{{ card.image_type }}">
+<meta property="og:image:width" content="{{ card.image_w }}">
+<meta property="og:image:height" content="{{ card.image_h }}">
+<meta property="og:image:alt" content="{{ card.image_alt }}">
+{% endif %}
+<meta name="twitter:card" content="{{ 'summary_large_image' if card.large else 'summary' }}">
+<meta name="twitter:title" content="{{ card_title }}">
+{% if card_desc %}<meta name="twitter:description" content="{{ card_desc }}">{% endif %}
+{% if card.image %}<meta name="twitter:image" content="{{ card.image }}">
+<meta name="twitter:image:alt" content="{{ card.image_alt }}">{% endif %}
+{% if accent %}<meta name="theme-color" content="{{ accent }}">{% endif %}
+{% if site.loading.logo and assets.logo %}<link rel="icon" href="{{ root }}{{ assets.logo }}">
+{% if not site.loading.logo.lower().endswith('.svg') %}<link rel="apple-touch-icon" href="{{ root }}{{ assets.logo }}">{% endif %}{% endif %}
 <link rel="stylesheet" href="{{ root }}{{ assets.css }}">
 <script src="{{ root }}{{ assets.intro }}"></script>
 <script defer src="{{ root }}{{ assets.gallery }}"></script>

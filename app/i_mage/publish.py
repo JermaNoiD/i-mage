@@ -140,7 +140,8 @@ class S3Target:
         """The same bucket and client, one folder down (e.g. shares/)."""
         return S3Target(self.endpoint, '', self.bucket, '', '', prefix=self.prefix + sub, client=self.client)
 
-    def __init__(self, endpoint: str, region: str, bucket: str, key: str, secret: str, prefix: str = '', client=None):
+    def __init__(self, endpoint: str, region: str, bucket: str, key: str, secret: str, prefix: str = '', client=None,
+                 pool: int = 32):
         self.bucket = bucket
         self.prefix = prefix.strip('/') + '/' if prefix.strip('/') else ''
         self.endpoint = endpoint
@@ -151,7 +152,7 @@ class S3Target:
                                   aws_access_key_id=key, aws_secret_access_key=secret,
                                   config=BotoConfig(s3={'addressing_style': 'path'}, signature_version='s3v4',
                                                     retries={'max_attempts': 5, 'mode': 'standard'},
-                                                    max_pool_connections=32))
+                                                    max_pool_connections=max(32, pool)))
         self.client = client
 
     def describe(self) -> str:

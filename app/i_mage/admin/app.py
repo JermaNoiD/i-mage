@@ -46,7 +46,7 @@ class Services:
         self.cfg = cfg
         os.makedirs(cfg.inbox_dir, exist_ok=True)
         self.users = UserStore(cfg.data_dir)
-        self.settings = AppSettings(cfg.data_dir)
+        self.settings = AppSettings(cfg.data_dir, defaults={'publish.workers': cfg.publish_workers})
         self.state = AdminState(cfg.data_dir)
         self.previews = Previews(cfg.data_dir)
         self.ws = Workspace(cfg, self.settings, self.previews)
@@ -56,6 +56,8 @@ class Services:
         self.ingester = Ingester(self.ws, self.settings, on_change=self.state.touch)
         self.jobs = Jobs(cfg.data_dir, env=job_env)
         self.jobs.on_finish = self._job_finished
+        # Jobs run the command line in a subprocess: hand it the admin's own settings.
+        self.jobs.env_hook = lambda: {'PUBLISH_WORKERS': str(self.settings.get('publish.workers'))}
         self.throttle = Throttle()
         if start:
             self.previews.start()

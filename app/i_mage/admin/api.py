@@ -11,7 +11,7 @@ from ..app_settings import SITE_SECTIONS, AppSettings, SettingsError
 from ..auth import AuthError
 from ..curate import CurateError
 from ..formats import LABELS, PHOTO_EXTENSIONS
-from ..library import GallerySettings, Library, LibraryError
+from ..library import VISIBILITIES, GallerySettings, Library, LibraryError
 from ..shares import ShareError, now_utc, parse_expiry
 from ..site_config import SiteConfig
 
@@ -194,7 +194,8 @@ def galleries():
         cover = gal.cover
         active = [sh for sh in shares if sh.active() and sh.gallery == gal.rel]
         out.append({'rel': gal.rel, 'slug': gal.slug, 'title': gal.title, 'visibility': gal.settings.visibility,
-                    'photos': len(gal.photos), 'shares': len(active), 'description': gal.settings.description,
+                    'photos': len(gal.photos), 'bytes': sum(p.size for p in gal.photos), 'shares': len(active),
+                    'description': gal.settings.description,
                     'cover': _photo('library', cover.path, cover.name, cover.size) if cover else None})
     return jsonify(galleries=out, state=s.state.get())
 
@@ -204,8 +205,8 @@ def create_gallery():
     data = body()
     s = svc()
     visibility = data.get('visibility', 'private')
-    if visibility not in ('public', 'private'):
-        raise ApiError('visibility must be public or private')
+    if visibility not in VISIBILITIES:
+        raise ApiError('visibility must be public, unlisted or private')
     rel = s.ws.create_gallery(str(data.get('rel') or ''), str(data.get('title') or ''), visibility)
     s.state.touch()
     return jsonify(rel=rel)
@@ -228,9 +229,10 @@ def gallery_get():
         raise ApiError(str(e), 404) from e
     shares = [_share_json(sh) for sh in s.shares.all() if sh.gallery == gal.rel]
     return jsonify(rel=gal.rel, slug=gal.slug, title=gal.title, settings=_settings_json(gal.settings),
+                   bytes=sum(p.size for p in gal.photos),
                    photos=[_photo('library', p.path, p.name, p.size) for p in gal.photos],
                    cover=gal.cover.name if gal.cover else '', shares=shares,
-                   public_url=_public_url(gal.slug) if gal.public else '')
+                   public_url=_public_url(gal.slug) if gal.published else '')
 
 
 @bp.patch('/gallery')
@@ -294,6 +296,7 @@ def _share_json(sh) -> dict:
     site = _site()
     return {'id': sh.id, 'gallery': sh.gallery, 'title': sh.title, 'note': sh.note, 'status': sh.status(),
             'created': sh.created, 'expires': sh.expires, 'downloads': sh.downloads, 'password': sh.password,
+            'preview': sh.preview,
             'revoked': sh.revoked, 'url': sh.url(site.base_url), 'full_url': bool(site.base_url)}
 
 
@@ -334,7 +337,7 @@ def shares_create():
         raise ApiError('downloads must be default, yes or no')
     expires = parse_expiry(data.get('expires') or None, site.shares.expires_days)
     sh = s.shares.create(gal.rel, expires, downloads, _share_password(data), str(data.get('title') or ''),
-                         str(data.get('note') or ''))
+                         str(data.get('note') or ''), preview=data.get('preview') is True)
     return jsonify(share=_share_json(sh), job=_republish_shares('new share'))
 
 
@@ -354,6 +357,10 @@ def shares_update(share_id: str):
         if data['downloads'] not in ('default', 'yes', 'no'):
             raise ApiError('downloads must be default, yes or no')
         sh.downloads = data['downloads']
+    if 'preview' in data:
+        if not isinstance(data['preview'], bool):
+            raise ApiError('preview must be true or false')
+        sh.preview = data['preview']
     if data.get('expires'):
         sh.set_expiry(parse_expiry(str(data['expires']), site.shares.expires_days))
     if data.get('remove_password'):

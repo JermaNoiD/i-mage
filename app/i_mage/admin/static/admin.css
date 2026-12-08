@@ -100,6 +100,7 @@ fieldset.radios label { flex-direction: row; align-items: center; gap: .5rem; co
 .badge { display: inline-block; font-size: .72rem; font-weight: 600; letter-spacing: .03em; text-transform: uppercase;
   padding: .12rem .45rem; border-radius: 5px; background: var(--panel-2); color: var(--muted); border: 1px solid var(--line); }
 .badge.public, .badge.active, .badge.done { color: var(--ok); border-color: rgba(95, 196, 138, .35); }
+.badge.unlisted { color: #ffd479; border-color: rgba(255, 212, 121, .35); }
 .badge.hdr { color: #ffd479; border-color: rgba(255, 212, 121, .35); }
 .badge.expired, .badge.revoked, .badge.cancelled { color: var(--muted); }
 .badge.failed { color: var(--danger); border-color: rgba(255, 107, 107, .35); }

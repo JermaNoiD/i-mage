@@ -490,7 +490,8 @@ const NewGallery = {
           el('span', { class: 'hint', text: 'Inside the library. Use / for sub-folders.' })),
         el('fieldset', { class: 'radios' }, el('legend', { text: 'Visibility' }),
           el('label', {}, el('input', { type: 'radio', name: 'visibility', value: 'private', checked: true }), 'Private: only through shares'),
-          el('label', {}, el('input', { type: 'radio', name: 'visibility', value: 'public' }), 'Public: on the site')),
+          el('label', {}, el('input', { type: 'radio', name: 'visibility', value: 'unlisted' }), 'Unlisted: on the site, but only for people with the link'),
+          el('label', {}, el('input', { type: 'radio', name: 'visibility', value: 'public' }), 'Public: on the site and its home page')),
         el('div', { class: 'error', 'data-error': '', hidden: true }),
         el('div', { class: 'row end' }, el('button', { class: 'btn ghost', value: 'cancel', formnovalidate: true }, 'Cancel'),
           el('button', { class: 'btn primary', value: 'ok' }, 'Create'))));
@@ -526,7 +527,7 @@ const ShareDialog = {
     const form = $('form', this.dialog);
     form.elements.expires.addEventListener('change', () => { $('[data-expiry-date]', this.dialog).hidden = form.elements.expires.value !== 'date'; });
     dialogForm(this.dialog, async (fd) => {
-      const data = { title: fd.get('title'), note: fd.get('note'), downloads: fd.get('downloads') };
+      const data = { title: fd.get('title'), note: fd.get('note'), downloads: fd.get('downloads'), preview: form.elements.preview.checked };
       let exp = fd.get('expires');
       if (exp === 'date') {
         exp = fd.get('date');
@@ -576,6 +577,7 @@ const ShareDialog = {
       form.elements.title.value = share.title;
       form.elements.note.value = share.note;
       form.elements.downloads.value = share.downloads;
+      form.elements.preview.checked = !!share.preview;
       form.elements.expires.value = '';
       form.elements.expires.options[0].textContent = 'Keep: ' + (share.expires ? fmtDate(share.expires) : 'never');
     }
@@ -601,6 +603,7 @@ function shareCard(sh, { onChange, showGallery = true } = {}) {
     el('span', { text: sh.status === 'revoked' ? `Revoked ${fmtDate(sh.revoked)}` : (sh.expires ? `${sh.status === 'expired' ? 'Expired' : 'Expires'} ${fmtDate(sh.expires)}` : 'Never expires') }),
     el('span', { text: sh.password ? 'Password' : 'Link only' }),
     el('span', { text: { default: 'Downloads: default', yes: 'Downloads allowed', no: 'No downloads' }[sh.downloads] }),
+    sh.preview ? el('span', { text: 'Link preview: title + cover' }) : null,
     el('span', { text: 'Created ' + fmtDate(sh.created) }),
   ];
   const actions = ended ? [] : [
@@ -645,6 +648,7 @@ Pages.inbox = () => {
     renderTrash(data.trash);
     const all = data.batches.flatMap((b) => b.photos);
     grid.set(all);
+    selectEverything.hidden = !all.length;
     if (!data.batches.length) {
       fill(batchesBox, el('div', { class: 'empty' }, 'The Inbox is empty. Upload photos or drop them in the ingest folder.'));
     } else {
@@ -697,6 +701,14 @@ Pages.inbox = () => {
   }
 
   selectionBar(grid, { onDone: load });
+  // One button for the whole Inbox (every batch), next to the per-batch ones; it turns into "Select none".
+  const selectEverything = $('[data-select-everything]');
+  const barChange = grid.onChange;
+  grid.onChange = (sel) => {
+    barChange(sel);
+    selectEverything.textContent = sel.length && sel.length === grid.photos.length ? 'Select none' : 'Select all';
+  };
+  selectEverything.addEventListener('click', () => grid.selectAll(grid.photos));
   Uploader.init({ onBatchDone: load, maxMb: () => (data ? data.max_upload_mb : 2048), formats: () => (data ? data.formats : null) });
   load();
 };
@@ -816,6 +828,7 @@ Pages.galleries = () => {
         : el('span', { text: g.photos ? 'Preparing…' : 'Empty' })),
       el('div', { class: 'meta' }, el('span', { class: 'title', text: g.title }),
         el('span', { class: 'sub' }, el('span', { class: 'badge ' + g.visibility, text: g.visibility }), plural(g.photos, 'photo'),
+          g.photos ? el('span', { text: fmtBytes(g.bytes) }) : null,
           g.shares ? el('span', { text: plural(g.shares, 'share') }) : null),
         el('span', { class: 'sub mono', text: g.rel })))));
   }).catch((e) => fill(box, el('div', { class: 'notice error', text: e.message })));
@@ -859,7 +872,7 @@ Pages.gallery = () => {
     $('[data-rename-form]').elements.to.value = g.rel;
     grid.cover = g.cover;
     grid.set(g.photos);
-    $('[data-photo-count]').textContent = plural(g.photos.length, 'photo');
+    $('[data-photo-count]').textContent = plural(g.photos.length, 'photo') + (g.photos.length ? ' · ' + fmtBytes(g.bytes) : '');
     $('[data-order-hint]').textContent = g.photos.length > 1 ? 'Drag photos to reorder them.' : '';
     if (!g.photos.length) fill($('[data-grid]'), el('div', { class: 'empty' }, 'No photos yet. Move some here from the Inbox.'));
     else grid.renderInto($('[data-grid]'), g.photos);
@@ -1012,13 +1025,15 @@ Pages.settings = () => {
     let r;
     try { r = await api('GET', '/api/settings'); } catch (e) { fail(e); return; }
     const box = $('[data-sections]');
+    const s3info = kv([['Bucket', r.s3.enabled ? `${r.s3.endpoint} / ${r.s3.bucket}${r.s3.prefix ? '/' + r.s3.prefix : ''}` : '(S3 not configured)'],
+      ['Public address', r.site && r.site.base_url ? r.site.base_url : '(not set: S3_PUBLIC_URL or Site → Address)']]);
     fill(box, ...r.schema.filter((s) => s.source === 'admin').map((s) => el('section', { class: 'card stack', id: s.id },
       el('h2', { text: s.title }), s.help ? el('p', { class: 'muted', text: s.help }) : null,
+      s.id === 'publish' ? s3info : null,
       ...s.fields.map((f) => field(f, r.values[f.key])))));
     const p = r.paths;
     fill($('[data-paths]'), kv([['Library', p.library], ['Inbox', p.inbox], ['Trash', p.trash], ['Ingest folder', p.ingest || '(off)'],
-      ['App data', p.data], ['Config', p.config], ['Bucket', r.s3.enabled ? `${r.s3.endpoint} / ${r.s3.bucket}${r.s3.prefix ? '/' + r.s3.prefix : ''}` : '(S3 not configured)'],
-      ['Public address', r.site && r.site.base_url ? r.site.base_url : '(not set: S3_PUBLIC_URL or Site → Address)']]));
+      ['App data', p.data], ['Config', p.config]]));
   }
 
   function kv(rows) {

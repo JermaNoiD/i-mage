@@ -9,7 +9,8 @@
       …
 
 The folders are the source of truth: everything published is generated from them and can be rebuilt.
-Galleries are PRIVATE unless gallery.yaml says `visibility: public`, so a new folder never goes public by
+Galleries are PRIVATE unless gallery.yaml says `visibility: public` (or `unlisted`: published at its own address
+but not listed on the home page), so a new folder never goes public by
 accident.
 """
 from __future__ import annotations
@@ -35,11 +36,14 @@ def slugify(text: str) -> str:
     return re.sub(r'[^a-z0-9]+', '-', text.lower()).strip('-') or 'gallery'
 
 
+VISIBILITIES = ('public', 'unlisted', 'private')
+
+
 @dataclass(frozen=True)
 class GallerySettings:
     title: str = ''
     description: str = ''
-    visibility: str = 'private'  # public | private
+    visibility: str = 'private'  # public | unlisted (published, not on the home page) | private
     downloads: str = 'default'  # default | yes | no   (originals; public galleries never offer them)
     sort: str = 'name'  # name | taken | manual
     order: tuple[str, ...] = ()  # manual order (file names); unlisted photos follow by name
@@ -79,7 +83,7 @@ class GallerySettings:
         return cls(
             title=str(raw.get('title') or '').strip(),
             description=str(raw.get('description') or '').strip(),
-            visibility=choice('visibility', ('public', 'private')),
+            visibility=choice('visibility', VISIBILITIES),
             downloads=choice('downloads', ('default', 'yes', 'no')),
             sort=choice('sort', ('name', 'taken', 'manual')),
             order=tuple(order),
@@ -115,6 +119,11 @@ class Gallery:
     @property
     def public(self) -> bool:
         return self.settings.visibility == 'public'
+
+    @property
+    def published(self) -> bool:
+        """On the site: public (listed on the home page) or unlisted (only reachable by its address)."""
+        return self.settings.visibility in ('public', 'unlisted')
 
     @property
     def cover(self) -> Photo | None:

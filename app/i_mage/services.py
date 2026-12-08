@@ -267,6 +267,7 @@ class Jobs:
     def __init__(self, data_dir: str, env: dict | None = None):
         self.history_path = os.path.join(data_dir, 'admin', 'jobs.json')
         self.env = env
+        self.env_hook = None  # () -> dict of extra environment for each job (the admin's current settings)
         self.on_finish = None  # callback(job) after a job ends
         self._jobs: collections.OrderedDict[str, Job] = collections.OrderedDict()
         self._lock = threading.Lock()
@@ -359,6 +360,11 @@ class Jobs:
     def _execute(self, job: Job) -> None:
         pkg_parent = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         env = dict(self.env if self.env is not None else os.environ)
+        if self.env_hook is not None:
+            try:
+                env.update(self.env_hook())
+            except Exception:
+                log.exception('job env hook failed')
         env['PYTHONUNBUFFERED'] = '1'
         env['PYTHONPATH'] = pkg_parent + (os.pathsep + env['PYTHONPATH'] if env.get('PYTHONPATH') else '')
         try:

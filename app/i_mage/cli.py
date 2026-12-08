@@ -179,7 +179,8 @@ def cmd_build(cfg: Config, args) -> int:
 
 
 def _s3(cfg: Config) -> S3Target:
-    return S3Target(cfg.s3_endpoint, cfg.s3_region, cfg.s3_bucket, cfg.s3_key, cfg.s3_secret, cfg.s3_prefix)
+    return S3Target(cfg.s3_endpoint, cfg.s3_region, cfg.s3_bucket, cfg.s3_key, cfg.s3_secret, cfg.s3_prefix,
+                    pool=cfg.publish_workers)
 
 
 def _publish(cfg: Config, args, site: bool = True) -> int:
@@ -262,7 +263,8 @@ def cmd_share(cfg: Config, args) -> int:
         gallery = Library(cfg.library_dir).gallery(args.gallery)
         expires = parse_expiry(args.expires, site_cfg.shares.expires_days)
         password = _password() if args.password else None
-        share = store.create(gallery.rel, expires, args.downloads, password, args.title or '', args.note or '')
+        share = store.create(gallery.rel, expires, args.downloads, password, args.title or '', args.note or '',
+                             preview=args.preview)
         print(f'Created share {share.id} for "{share.title or gallery.title}" ({len(gallery.photos)} photos), '
               f'expires {share.expires[:10] if share.expires else "never"}')
         status = _after_change(cfg, args)
@@ -291,6 +293,8 @@ def cmd_share(cfg: Config, args) -> int:
             share.note = args.note.strip()
         if args.downloads:
             share.downloads = args.downloads
+        if args.preview is not None:
+            share.preview = args.preview
         if args.expires:
             share.set_expiry(parse_expiry(args.expires, site_cfg.shares.expires_days))
         if args.password and args.no_password:
@@ -405,6 +409,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument('--password', action='store_true', help='also require a password (prompted)')
     p.add_argument('--title', help='title shown to the client (default: the gallery title)')
     p.add_argument('--note', help='private label for your list')
+    p.add_argument('--preview', action='store_true',
+                   help='link previews show the title and cover (published unencrypted); default: a branded card')
     p.add_argument('--no-publish', action='store_true')
     p = sh.add_parser('list', help='shares and their status')
     p.add_argument('--all', action='store_true', help='include expired and revoked')
@@ -419,6 +425,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument('--title')
     p.add_argument('--note')
     p.add_argument('--gallery', help='point the share at another gallery (e.g. after renaming the folder)')
+    p.add_argument('--preview', action=argparse.BooleanOptionalAction, default=None,
+                   help='show the title and cover in link previews (--no-preview: a branded card only)')
     p.add_argument('--no-publish', action='store_true')
     p = sh.add_parser('revoke', help='stop a share now (its files are deleted on publish)')
     p.add_argument('id')
