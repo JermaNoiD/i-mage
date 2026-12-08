@@ -13,8 +13,8 @@
 #   S3_KEY=...
 #   S3_SECRET=...
 x-i-mage: &i-mage
-  image: i-mage:dev
-  build: ..
+  image: git.jermanoid.com/jermanoid/i-mage:latest  # or pin a version, e.g. :0.2.0
+  # build: ..  # to build from this checkout instead
   user: "1024:100"  # owner of the library/config/data folders on the NAS
   environment: &env
     S3_ENDPOINT: http://rustfs:9000

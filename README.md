@@ -74,6 +74,9 @@ and similar apps).
 
 ## Commands
 
+The image is published for amd64 and arm64 as `git.jermanoid.com/jermanoid/i-mage` (tags `latest`, the
+version, e.g. `0.2.0`, and the git commit). The examples below use a local build (`i-mage:dev`); either works.
+
 ```sh
 docker build -f dockerfile -t i-mage:dev .
 I="docker run --rm -v /photos/library:/library:ro -v /photos/i-mage-config:/config:ro -v i-mage-data:/data i-mage:dev"
