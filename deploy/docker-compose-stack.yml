@@ -1,0 +1,112 @@
+# I-Mage, RustFS and Traefik in one stack (plain HTTP).
+#
+#   traefik       serves the public site on port 80 at PHOTOS_HOST, straight from the bucket.
+#   rustfs        the S3 bucket. Its API is only reachable inside this stack; the console is on port 9001.
+#   i-mage-admin  the web admin on http://<server>:8090. Keep it on your own network.
+#   i-mage        run-and-exit jobs: `docker compose -f docker-compose-stack.yml run --rm i-mage <command>`
+#
+# Setup:
+#   1. cp .env.sample .env, then fill in S3_KEY, S3_SECRET and PHOTOS_HOST (a name that points at this server)
+#   2. mkdir -p library ingest config
+#   3. docker compose -f docker-compose-stack.yml up -d
+#   4. docker compose -f docker-compose-stack.yml run --rm i-mage setup-bucket
+#   5. docker compose -f docker-compose-stack.yml logs i-mage-admin   (the setup code), then open :8090
+x-i-mage: &i-mage
+  image: ghcr.io/jermanoid/i-mage:latest
+  user: "1000:1000"  # must be able to write ./library, ./ingest and ./config
+  env_file: .env
+  environment: &env
+    S3_ENDPOINT: http://rustfs:9000
+    S3_BUCKET: photos
+    S3_PUBLIC_URL: http://${PHOTOS_HOST:?set PHOTOS_HOST in .env}
+  depends_on: [rustfs]
+
+services:
+  traefik:
+    image: traefik:v3.8
+    restart: unless-stopped
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --entrypoints.web.address=:80
+    ports:
+      - "80:80"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  rustfs:
+    image: rustfs/rustfs:latest
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_KEY:?set S3_KEY in .env}
+      RUSTFS_SECRET_KEY: ${S3_SECRET:?set S3_SECRET in .env}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+    ports:
+      - "9001:9001"  # RustFS console (LAN only)
+    volumes:
+      - rustfs-data:/data
+    labels:
+      # The public site: GET/HEAD only, folder addresses -> index.html, the site's 404 page, strict headers.
+      # See traefik-photos-file.yml for what each part is for.
+      - traefik.enable=true
+      - traefik.http.routers.photos.rule=Host(`${PHOTOS_HOST}`) && (Method(`GET`) || Method(`HEAD`))
+      - traefik.http.routers.photos.entrypoints=web
+      - traefik.http.routers.photos.service=photos
+      - traefik.http.routers.photos.middlewares=photos-headers,photos-request,photos-errors,photos-dir,photos-index,photos-bucket
+      - traefik.http.routers.photos-other.rule=Host(`${PHOTOS_HOST}`) && !(Method(`GET`) || Method(`HEAD`))
+      - traefik.http.routers.photos-other.entrypoints=web
+      - traefik.http.routers.photos-other.service=noop@internal
+      - traefik.http.services.photos.loadbalancer.server.port=9000
+      - traefik.http.services.photos.loadbalancer.passhostheader=false
+      - traefik.http.middlewares.photos-request.headers.customrequestheaders.X-Real-Ip=
+      - traefik.http.middlewares.photos-dir.redirectregex.regex=^(https?://[^/]+(?:/[^/?#.]+)+)$$
+      - traefik.http.middlewares.photos-dir.redirectregex.replacement=$${1}/
+      - traefik.http.middlewares.photos-index.replacepathregex.regex=^(.*)/$$
+      - traefik.http.middlewares.photos-index.replacepathregex.replacement=$${1}/index.html
+      - traefik.http.middlewares.photos-bucket.addprefix.prefix=/photos
+      - traefik.http.middlewares.photos-errors.errors.status=403-404
+      - traefik.http.middlewares.photos-errors.errors.service=photos
+      - traefik.http.middlewares.photos-errors.errors.query=/photos/404.html
+      - "traefik.http.middlewares.photos-headers.headers.contentsecuritypolicy=default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+      - traefik.http.middlewares.photos-headers.headers.contenttypenosniff=true
+      - traefik.http.middlewares.photos-headers.headers.referrerpolicy=strict-origin-when-cross-origin
+      - traefik.http.middlewares.photos-headers.headers.permissionspolicy=camera=(), microphone=(), geolocation=()
+      - traefik.http.middlewares.photos-headers.headers.customresponseheaders.x-amz-request-id=
+      - traefik.http.middlewares.photos-headers.headers.customresponseheaders.x-amz-id-2=
+      - traefik.http.middlewares.photos-headers.headers.customresponseheaders.x-request-id=
+      - traefik.http.middlewares.photos-headers.headers.customresponseheaders.Server=
+
+  i-mage-admin:
+    <<: *i-mage
+    command: admin
+    restart: unless-stopped
+    environment:
+      <<: *env
+      INGEST_DIR: /ingest
+    ports:
+      - "8090:8090"  # LAN only
+    volumes:
+      - ./library:/library
+      - ./ingest:/ingest
+      - ./config:/config
+      - i-mage-data:/data
+      - /etc/localtime:/etc/localtime:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/healthz', timeout=5)"]
+      interval: 60s
+      timeout: 10s
+
+  i-mage:
+    <<: *i-mage
+    profiles: [jobs]
+    volumes:
+      - ./library:/library:ro
+      - ./config:/config:ro
+      - i-mage-data:/data
+
+volumes:
+  rustfs-data:
+  i-mage-data:

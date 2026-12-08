@@ -33,7 +33,26 @@ docker pull ghcr.io/jermanoid/i-mage:latest
 You also need an S3 bucket for the public site: RustFS, MinIO, AWS S3 or similar, with an access key that
 can write to it.
 
-**With Docker Compose (recommended):**
+**Everything in one stack (quickest start):** [`deploy/docker-compose-stack.yml`](deploy/docker-compose-stack.yml)
+runs I-Mage together with RustFS (the bucket) and Traefik (serving the public site on port 80), so there's
+nothing else to set up. Point a host name such as `photos.example.com` at the server first.
+
+```sh
+mkdir i-mage && cd i-mage
+curl -fsSLo docker-compose.yml https://raw.githubusercontent.com/JermaNoiD/i-mage/main/deploy/docker-compose-stack.yml
+curl -fsSLo .env https://raw.githubusercontent.com/JermaNoiD/i-mage/main/deploy/.env.sample
+# edit .env: S3_KEY, S3_SECRET (they also become RustFS's admin login) and PHOTOS_HOST
+mkdir -p library ingest config
+docker compose up -d
+docker compose run --rm i-mage setup-bucket       # once
+docker compose logs i-mage-admin                  # the first-time setup code; the admin is on port 8090
+```
+
+The site is at `http://<PHOTOS_HOST>`; the RustFS console is at `http://<server>:9001/rustfs/console/`.
+It is plain HTTP: add HTTPS in Traefik (for example a Let's Encrypt resolver) when the site goes on the
+internet.
+
+**With your own S3 server (Docker Compose):**
 
 ```sh
 mkdir i-mage && cd i-mage
