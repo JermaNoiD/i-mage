@@ -1,0 +1,71 @@
+# Traefik FILE-provider version of traefik-photos-labels.yml: photos.<domain> -> the RustFS bucket.
+# Drop it into Traefik's dynamic-config directory (the one `providers.file.directory` watches).
+#
+# Point the service at the RustFS container directly (http://rustfs:9000, Traefik and RustFS on the same
+# Docker network), NOT at the public S3 hostname: with the default passHostHeader the request goes back to
+# Traefik as photos.<domain>, matches this router again and loops until the proxy falls over.
+#
+# Replace photos.example.com and the bucket (/photos; append S3_PREFIX if you set one).
+http:
+  routers:
+    i-mage-photos:
+      rule: "Host(`photos.example.com`) && (Method(`GET`) || Method(`HEAD`))"
+      entryPoints: [websecure]
+      service: i-mage-photos
+      middlewares:
+        - crowdsec@file
+        - i-mage-photos-headers
+        - i-mage-photos-request
+        - i-mage-photos-errors
+        - i-mage-photos-dir
+        - i-mage-photos-index
+        - i-mage-photos-bucket
+      tls:
+        certResolver: prod
+    # Every other method gets an empty answer here and never reaches the bucket (uploads use the s3.* host).
+    i-mage-photos-other:
+      rule: "Host(`photos.example.com`) && !(Method(`GET`) || Method(`HEAD`))"
+      entryPoints: [websecure]
+      service: noop@internal
+      tls:
+        certResolver: prod
+
+  services:
+    i-mage-photos:
+      loadBalancer:
+        passHostHeader: false
+        servers:
+          - url: http://rustfs:9000
+
+  middlewares:
+    i-mage-photos-request:
+      headers:
+        customRequestHeaders:
+          X-Real-Ip: ""
+    i-mage-photos-dir:
+      redirectRegex:
+        regex: '^(https?://[^/]+(?:/[^/?#.]+)+)$'
+        replacement: '${1}/'
+    i-mage-photos-index:
+      replacePathRegex:
+        regex: '^(.*)/$'
+        replacement: '${1}/index.html'
+    i-mage-photos-bucket:
+      addPrefix:
+        prefix: /photos
+    i-mage-photos-errors:
+      errors:
+        status: ["403-404"]
+        service: i-mage-photos
+        query: /photos/404.html
+    i-mage-photos-headers:
+      headers:
+        contentSecurityPolicy: "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+        contentTypeNosniff: true
+        referrerPolicy: strict-origin-when-cross-origin
+        permissionsPolicy: "camera=(), microphone=(), geolocation=()"
+        customResponseHeaders:
+          x-amz-request-id: ""
+          x-amz-id-2: ""
+          x-request-id: ""
+          Server: ""

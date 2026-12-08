@@ -101,6 +101,9 @@ A full sample setup is in [`deploy/`](deploy/):
 
 - `docker-compose-sample.yml`: the web admin and the publisher job.
 - `traefik-photos-labels.yml`: the `photos.<domain>` route, as labels for the existing `rustfs` container.
+- `traefik-photos-file.yml`: the same route for Traefik's file provider. Point it at the RustFS container
+  (`http://rustfs:9000`), never at the public S3 hostname: Traefik would send the request back to itself
+  as `photos.<domain>` and loop until the proxy falls over.
 
 The route only passes GET and HEAD. It maps `/gallery/` to `index.html` and shows the site's 404 page for
 missing files. It also adds a strict Content Security Policy and strips the S3 headers.
