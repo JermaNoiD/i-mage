@@ -13,7 +13,7 @@
 #   S3_KEY=...
 #   S3_SECRET=...
 x-i-mage: &i-mage
-  image: git.jermanoid.com/jermanoid/i-mage:latest  # or pin a version, e.g. :0.2.0
+  image: ghcr.io/jermanoid/i-mage:latest  # or pin a version, e.g. :0.2.1
   # build: ..  # to build from this checkout instead
   user: "1024:100"  # owner of the library/config/data folders on the NAS
   environment: &env

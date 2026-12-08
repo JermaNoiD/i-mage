@@ -74,7 +74,7 @@ and similar apps).
 
 ## Commands
 
-The image is published for amd64 and arm64 as `git.jermanoid.com/jermanoid/i-mage` (tags `latest`, the
+The image is published for amd64 and arm64 as `ghcr.io/jermanoid/i-mage` (tags `latest`, the
 version, e.g. `0.2.0`, and the git commit). The examples below use a local build (`i-mage:dev`); either works.
 
 ```sh

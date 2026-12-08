@@ -8,7 +8,7 @@ RUN pip install --no-cache-dir --target=/install -r requirements.txt
 FROM python:3.12-slim
 LABEL org.opencontainers.image.title="I-Mage" \
       org.opencontainers.image.description="Self-hosted HDR photo hosting: gain-map renditions, static site on S3, encrypted shares, web admin" \
-      org.opencontainers.image.source="https://git.jermanoid.com/jermanoid/I-Mage"
+      org.opencontainers.image.source="https://github.com/JermaNoiD/i-mage"
 WORKDIR /app
 COPY --from=build /install /usr/local/lib/python3.12/site-packages
 COPY app/ .
