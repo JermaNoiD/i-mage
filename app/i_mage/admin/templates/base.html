@@ -7,6 +7,8 @@
 <meta name="csrf" content="{{ csrf }}">
 <title>{% block title %}{{ brand_name }}{% endblock %} · {{ brand_name }} admin</title>
 <link rel="stylesheet" href="{{ asset('admin.css') }}">
+{% if brand_logo %}<link rel="icon" href="{{ url_for('brand_logo') }}?v={{ brand_logo|brand_version }}">
+{% else %}<link rel="icon" type="image/svg+xml" href="{{ asset('favicon.svg') }}">{% endif %}
 <script src="{{ asset('admin.js') }}" defer></script>
 </head>
 <body data-page="{{ page|default('') }}"{% if email_on %} data-email{% endif %}{% block body_attrs %}{% endblock %}>

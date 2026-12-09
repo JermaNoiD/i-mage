@@ -181,7 +181,8 @@ def test_preview_goes_stale_when_settings_change(api, services):
 
 def test_admin_branding_name_and_logo(api, services):
     assert b'I-Mage' in api.c.get('/settings').data and b'brand-mark' in api.c.get('/settings').data
-    assert api.c.get('/brand-logo').status_code == 404  # nothing chosen: the hood
+    assert api.c.get('/brand-logo').status_code == 404  # nothing chosen: the hat
+    assert b'favicon.svg' in api.c.get('/settings').data  # ...as the favicon too
     api.c.patch('/api/settings', json={'values': {'branding.name': 'JermaNoiD Studio'}},
                 headers={'X-CSRF-Token': csrf(api.c)})
     page = api.c.get('/inbox').data
@@ -193,6 +194,7 @@ def test_admin_branding_name_and_logo(api, services):
     api.c.patch('/api/settings', json={'values': {'branding.logo': 'mark.png'}}, headers={'X-CSRF-Token': csrf(api.c)})
     page = api.c.get('/inbox').data
     assert b'class="brand-logo"' in page and b'brand-mark' not in page
+    assert b'<link rel="icon" href="/brand-logo?v=' in page and b'favicon.svg' not in page
     signed_out = app_client_signed_out(api)
     assert signed_out.get('/brand-logo').data == b'\x89PNG fake'  # shown on the sign-in page
     assert signed_out.get('/site-assets/mark.png').status_code in (302, 401)  # other assets stay private
