@@ -2,7 +2,7 @@
 {% block title %}First-time setup{% endblock %}
 {% block content %}
 <form class="card auth-card" method="post" autocomplete="off">
-  <h1 class="brand-big">I-Mage</h1>
+  <h1 class="brand-big{% if brand_name == 'I-Mage' %} brand-default{% endif %}">{% with mark_id = 'big' %}{% include '_brand_mark.html' %}{% endwith %}<span>{{ brand_name }}</span></h1>
   <p><strong>Welcome.</strong> Create the admin account.</p>
   <p class="muted">To prove this is your server, enter the setup code from the admin's log
     (<code>docker logs &lt;container&gt;</code>). It is also in <code>{{ code_file }}</code>.</p>

@@ -1,0 +1,4 @@
+<nav class="tabs" aria-label="Settings">
+  <a href="{{ url_for('settings') }}" {% if page == 'settings' %}aria-current="page"{% endif %}>General</a>
+  <a href="{{ url_for('site') }}" {% if page == 'site' %}aria-current="page"{% endif %}>Site</a>
+</nav>

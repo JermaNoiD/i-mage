@@ -2,7 +2,7 @@
 {% block title %}Sign in{% endblock %}
 {% block content %}
 <form class="card auth-card" method="post" autocomplete="on">
-  <h1 class="brand-big">I-Mage</h1>
+  <h1 class="brand-big{% if brand_name == 'I-Mage' %} brand-default{% endif %}">{% with mark_id = 'big' %}{% include '_brand_mark.html' %}{% endwith %}<span>{{ brand_name }}</span></h1>
   <p class="muted">Sign in to the admin.</p>
   {% if error %}<div class="notice error" role="alert">{{ error }}</div>{% endif %}
   <label>User name <input name="name" value="{{ name }}" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus></label>

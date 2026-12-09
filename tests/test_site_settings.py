@@ -163,3 +163,38 @@ def test_site_page_and_preview_route(api, services, cfg):
     assert r.status_code == 404 and b'missing' in r.data
     assert api.c.get('/preview/../../data/admin/users.json').status_code == 404
     assert app_client_signed_out(api).get('/preview/').status_code in (302, 401)
+
+
+def test_preview_goes_stale_when_settings_change(api, services):
+    d = services.preview_dir
+    os.makedirs(d, exist_ok=True)
+    index = os.path.join(d, 'index.html')
+    open(index, 'w').write('<h1>home</h1>')
+    newest = max((os.path.getmtime(os.path.join(r, f)) for r, _, fs in os.walk(os.path.dirname(services.site.path))
+                  for f in fs), default=0)
+    os.utime(index, (newest + 10, newest + 10))
+    p = api.get('/api/site')['preview']
+    assert p['built'] and not p['stale']
+    os.utime(index, (newest - 10, newest - 10))  # settings saved after the last preview build
+    assert api.get('/api/site')['preview']['stale']
+
+
+def test_admin_branding_name_and_logo(api, services):
+    assert b'I-Mage' in api.c.get('/settings').data and b'brand-mark' in api.c.get('/settings').data
+    assert api.c.get('/brand-logo').status_code == 404  # nothing chosen: the hood
+    api.c.patch('/api/settings', json={'values': {'branding.name': 'JermaNoiD Studio'}},
+                headers={'X-CSRF-Token': csrf(api.c)})
+    page = api.c.get('/inbox').data
+    assert b'JermaNoiD Studio' in page and b'JermaNoiD Studio admin</title>' in page
+    folder = os.path.join(os.path.dirname(services.site.path), 'assets')
+    os.makedirs(folder, exist_ok=True)
+    open(os.path.join(folder, 'mark.png'), 'wb').write(b'\x89PNG fake')
+    assert 'mark.png' in api.get('/api/settings')['images']
+    api.c.patch('/api/settings', json={'values': {'branding.logo': 'mark.png'}}, headers={'X-CSRF-Token': csrf(api.c)})
+    page = api.c.get('/inbox').data
+    assert b'class="brand-logo"' in page and b'brand-mark' not in page
+    signed_out = app_client_signed_out(api)
+    assert signed_out.get('/brand-logo').data == b'\x89PNG fake'  # shown on the sign-in page
+    assert signed_out.get('/site-assets/mark.png').status_code in (302, 401)  # other assets stay private
+    os.remove(os.path.join(folder, 'mark.png'))
+    assert b'brand-mark' in api.c.get('/inbox').data  # logo deleted: back to the hood

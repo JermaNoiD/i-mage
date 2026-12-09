@@ -92,7 +92,8 @@ def status(gal: Gallery, shares: list, default_action: str, default_grace: int, 
         candidates.append((_start_of(archive_on), f'Archive date {archive_on.isoformat()}'))
     if st.visibility == 'private':
         mine = [s for s in shares if s.gallery == gal.rel]
-        restored = _start_of(parse_day(st.restored)) if st.restored else None
+        # whole days: a share that ended any time on the restore day ended before the restore
+        restored = _start_of(parse_day(st.restored)) + timedelta(days=1) if st.restored else None
         if mine and not any(s.active(now) for s in mine):
             ended = max(_parse_ts(s.revoked) or _parse_ts(s.expires) for s in mine)
             if restored is None or ended > restored:
@@ -103,8 +104,8 @@ def status(gal: Gallery, shares: list, default_action: str, default_grace: int, 
     expired_at, reason = min(candidates, key=lambda c: c[0])
     due = expired_at + grace
     hold = parse_day(st.hold_until)
-    if hold:
-        due = max(due, _start_of(hold))
+    if hold:  # "kept until Dec 20" = through the end of that day
+        due = max(due, _start_of(hold) + timedelta(days=1))
     out.expired_at, out.due_at, out.reason = expired_at, due, reason
     out.state = 'due' if now >= due else 'scheduled' if now < expired_at else 'waiting'
     return out

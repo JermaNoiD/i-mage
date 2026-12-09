@@ -81,6 +81,13 @@ class Section:
     help: str = ''
 
 
+BRANDING = Section('branding', 'Branding', 'admin', (
+    Field('branding.name', 'Name', 'text', '', 'Shown in the top bar, on the sign-in page and in browser tabs. '
+          'Empty: I-Mage.'),
+    Field('branding.logo', 'Logo', 'asset', '', 'One of the images uploaded under Settings → Site. Empty: the '
+          'I-Mage hood.'),
+), 'How the admin presents itself. The public site has its own title and logo (Site tab).')
+
 INBOX = Section('inbox', 'Inbox and ingest', 'admin', (
     Field('ingest.enabled', 'Watch the ingest folder', 'bool', True,
           'New photos dropped into the ingest folder are brought into the Inbox. Needs INGEST_DIR to be set.'),
@@ -180,7 +187,7 @@ EMAIL = Section('email', 'Email', 'admin', (
     Field('smtp.reply_to', 'Reply-To', 'text', '', 'Where client replies go (optional).'),
 ))
 
-SECTIONS: tuple[Section, ...] = (INBOX, PUBLISH, LIFECYCLE, EMAIL)
+SECTIONS: tuple[Section, ...] = (BRANDING, INBOX, PUBLISH, LIFECYCLE, EMAIL)
 FIELDS: dict[str, Field] = {f.key: f for s in SECTIONS for f in s.fields}
 
 

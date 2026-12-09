@@ -241,7 +241,8 @@
       var job = busy = { cancelled: false };
       tools.hidden = true; update();
       try {
-        if (window.showSaveFilePicker) await zipToDisk(list, job);
+        if (PHONE_SHARE) await shareInBatches(list, job);
+        else if (window.showSaveFilePicker) await zipToDisk(list, job);
         else await zipToBlob(list, job);
       } catch (e) {
         if (e && e.name === 'AbortError') { progText.textContent = ''; }
@@ -320,9 +321,68 @@
       setTimeout(function () { URL.revokeObjectURL(url); }, 10 * 60 * 1000);  // big zips take a while to save
       saved(list, size);
     }
+
+    // Phones: hand the photos themselves to the share sheet (Save Images to Photos, Save to Files, AirDrop…),
+    // a batch at a time so a phone never holds more than ~300 MB of decrypted photos.
+    async function shareInBatches(list, job) {
+      var batches = [], cur = [], curSize = 0;
+      list.forEach(function (p) {
+        if (cur.length && (cur.length >= 20 || curSize + p.o.s > 300e6)) { batches.push(cur); cur = []; curSize = 0; }
+        cur.push(p); curSize += p.o.s;
+      });
+      if (cur.length) batches.push(cur);
+      var done = 0;
+      for (var b = 0; b < batches.length; b++) {
+        var files = [];
+        for (var i = 0; i < batches[b].length; i++) {
+          if (job.cancelled) throw new Error('cancelled');
+          var p = batches[b][i];
+          showProgress('Preparing ' + (done + i + 1) + ' of ' + list.length, (done + i) / list.length);
+          files.push(await originalFile(p, keys, function () {}));
+        }
+        done += files.length;
+        prog.hidden = true;
+        var what = files.length + ' photo' + (files.length === 1 ? '' : 's');
+        await shareFiles(files, batches.length > 1
+          ? what + ' ready (' + (b + 1) + ' of ' + batches.length + '). Save them, then the next ones follow.'
+          : what + ' ready to save.');
+      }
+      showProgress('Done: ' + list.length + ' photo' + (list.length === 1 ? '' : 's') + '.', 1);
+    }
   }
 
-  async function downloadOriginal(p, keys, progress) {
+  /* ----- phones: the share sheet instead of a plain download ----- */
+
+  var PHONE_SHARE = (function () {
+    try {
+      return !!(navigator.share && navigator.canShare && window.matchMedia('(pointer: coarse)').matches &&
+        navigator.canShare({ files: [new File([new Uint8Array(1)], 'x.jpg', { type: 'image/jpeg' })] }));
+    } catch (e) { return false; }
+  })();
+
+  // Opens the share sheet for `files`. iOS only allows that right after a tap; when decrypting took longer
+  // than that, a "ready" card with a Save button supplies a fresh tap. Resolves when shared or cancelled.
+  async function shareFiles(files, text) {
+    try { await navigator.share({ files: files }); return; } catch (e) {
+      if (e.name === 'AbortError') return;  // they closed the share sheet
+      if (e.name !== 'NotAllowedError') throw e;
+    }
+    var sheet = document.querySelector('.share-save');
+    sheet.querySelector('.share-save-text').textContent = text;
+    sheet.hidden = false;
+    return new Promise(function (resolve, reject) {
+      var go = sheet.querySelector('[data-save-go]'), cancel = sheet.querySelector('[data-save-cancel]');
+      function finish() { sheet.hidden = true; go.onclick = cancel.onclick = null; }
+      go.onclick = function () {
+        navigator.share({ files: files }).then(function () { finish(); resolve(); }, function (e) {
+          if (e.name === 'AbortError') { finish(); resolve(); } else { finish(); reject(e); }
+        });
+      };
+      cancel.onclick = function () { finish(); resolve(); };
+    });
+  }
+
+  async function originalFile(p, keys, progress) {
     var parts = [];
     for (var i = 0; i < p.o.c; i++) {
       var logical = 'o/' + p.o.k + '/' + i;
@@ -330,8 +390,14 @@
       parts.push(await C.decrypt(keys, logical, buf));
       progress((i + 1) / p.o.c);
     }
-    var blob = new Blob(parts, { type: p.o.m || 'application/octet-stream' });
-    if (blob.size !== p.o.s) throw new Error('size mismatch');
+    var file = new File(parts, p.o.n, { type: p.o.m || 'image/jpeg' });
+    if (file.size !== p.o.s) throw new Error('size mismatch');
+    return file;
+  }
+
+  async function downloadOriginal(p, keys, progress) {
+    var blob = await originalFile(p, keys, progress);
+    if (PHONE_SHARE) return shareFiles([blob], 'Your photo is ready to save.');
     var url = URL.createObjectURL(blob);
     var a = document.createElement('a');
     a.href = url; a.download = p.o.n; a.rel = 'noopener';

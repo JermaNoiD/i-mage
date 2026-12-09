@@ -469,7 +469,12 @@ def settings_get():
     except LibraryError as e:
         site_error = str(e)
     cfg = s.cfg
+    try:
+        images = [a['name'] for a in s.site.assets()['images']]
+    except (LibraryError, OSError):
+        images = []
     return jsonify(schema=s.settings.schema(), values=s.settings.values(), site=site, site_error=site_error,
+                   images=images,
                    site_file=os.path.join(cfg.config_dir, 'site.yaml'),
                    paths={'library': cfg.library_dir, 'inbox': cfg.inbox_dir, 'trash': cfg.trash_dir,
                           'ingest': cfg.ingest_dir, 'archive': cfg.archive_dir, 'data': cfg.data_dir,
@@ -500,9 +505,23 @@ def _site_state() -> dict:
                  'file': s.site.path}
         error = str(e)
     preview = next((j for j in s.jobs.all() if j.kind == 'preview'), None)
-    built = os.path.isfile(os.path.join(s.preview_dir, 'index.html'))
+    index = os.path.join(s.preview_dir, 'index.html')
+    built = os.path.isfile(index)
+    stale = built and _newest_mtime(os.path.dirname(s.site.path)) > os.path.getmtime(index)
     return dict(state, error=error, schema=AppSettings.schema(SITE_SECTIONS), public_url=s.cfg.s3_public_url,
-                preview={'built': built, 'job': preview.to_dict() if preview else None})
+                preview={'built': built, 'stale': stale, 'job': preview.to_dict() if preview else None})
+
+
+def _newest_mtime(folder):
+    """Newest change under the config folder (site.yaml, themes, assets, fonts, custom CSS)."""
+    newest = 0.0
+    for root, _dirs, files in os.walk(folder):
+        for name in files:
+            try:
+                newest = max(newest, os.path.getmtime(os.path.join(root, name)))
+            except OSError:
+                pass
+    return newest
 
 
 @bp.get('/site')
@@ -676,7 +695,7 @@ def outbox_keep():
     s = svc()
     gal = _gallery_or_404(str(data.get('rel') or ''))
     grace = gal.settings.grace_days if gal.settings.grace_days is not None else s.settings.get('lifecycle.grace_days')
-    until = (date.today() + timedelta(days=max(1, grace))).isoformat()
+    until = (now_utc().date() + timedelta(days=max(1, grace))).isoformat()  # UTC, like every due date
     st = s.ws.update_gallery(gal.rel, {'hold_until': until})
     s._outbox_cache = None
     return jsonify(settings=_settings_json(st), hold_until=until)

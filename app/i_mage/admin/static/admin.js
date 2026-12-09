@@ -1554,6 +1554,10 @@ Pages.shares = () => {
 Pages.publish = () => {
   let watching = null;
   let timer = null;
+  const histCount = $('[data-history-count]');
+  histCount.value = localStorage.getItem('i-mage.history') || '10';
+  if (!histCount.value) histCount.value = '10';
+  histCount.addEventListener('change', () => { localStorage.setItem('i-mage.history', histCount.value); load(); });
 
   async function load() {
     let r;
@@ -1576,7 +1580,11 @@ Pages.publish = () => {
     const running = r.jobs.find((j) => j.state === 'running' || j.state === 'queued');
     if (running && !watching) watching = running.id;
     const hist = $('[data-history]');
-    fill(hist, ...(r.jobs.length ? r.jobs.map((j) => el('div', { class: 'job', onclick: () => { watching = j.id; showJob(); } },
+    const all = r.jobs.filter((j) => j.kind !== 'preview');  // previews are reported on Settings → Site
+    const limit = Number(histCount.value) || all.length;  // 0 = all
+    const jobs = all.slice(0, limit);
+    $('[data-history-note]').textContent = all.length > jobs.length ? `${jobs.length} of ${all.length}` : '';
+    fill(hist, ...(jobs.length ? jobs.map((j) => el('div', { class: 'job', onclick: () => { watching = j.id; showJob(); } },
       el('span', { class: 'badge ' + j.state, text: j.state }),
       el('span', {}, el('strong', { text: j.title }), ' ', el('span', { class: 'summary', text: j.summary || j.phase })),
       el('span', { class: 'muted', text: fmtAgo(j.finished || j.started || j.created) }))) : [el('p', { class: 'muted', text: 'No jobs yet.' })]));
@@ -1618,9 +1626,11 @@ Pages.publish = () => {
 };
 
 Pages.settings = () => {
+  let images = [];
   async function load() {
     let r;
     try { r = await api('GET', '/api/settings'); } catch (e) { fail(e); return; }
+    images = r.images || [];
     const box = $('[data-sections]');
     const s3info = kv([['Bucket', r.s3.enabled ? `${r.s3.endpoint} / ${r.s3.bucket}${r.s3.prefix ? '/' + r.s3.prefix : ''}` : '(S3 not configured)'],
       ['Public address', r.site && r.site.base_url ? r.site.base_url : '(not set: S3_PUBLIC_URL or Site → Address)']]);
@@ -1649,6 +1659,13 @@ Pages.settings = () => {
     let input;
     if (f.kind === 'choice') {
       input = el('select', { onchange: (e) => save(e.target.value) }, f.choices.map(([v, label]) => el('option', { value: v, selected: v === value }, label)));
+    } else if (f.kind === 'asset') {  // an image uploaded on the Site tab; the page reloads so the top bar shows it
+      const opts = [['', f.key === 'branding.logo' ? 'The I-Mage hood' : '(none)'], ...images.map((n) => [n, n])];
+      if (value && !images.includes(value)) opts.push([value, value + ' (missing)']);
+      input = el('select', { onchange: async (e) => { await save(e.target.value); location.reload(); } },
+        opts.map(([v, label]) => el('option', { value: v, selected: v === (value || '') }, label)));
+    } else if (f.key === 'branding.name') {
+      input = el('input', { value: value || '', placeholder: 'I-Mage', maxlength: 60, onchange: async (e) => { await save(e.target.value); location.reload(); } });
     } else if (f.kind === 'int') {
       input = el('input', { type: 'number', min: f.min, max: f.max, value, onchange: (e) => save(Number(e.target.value)) });
     } else {
@@ -1891,6 +1908,7 @@ Pages.site = () => {
 
   form.addEventListener('input', markDirty);
   form.addEventListener('change', (e) => { if (e.target.closest('[data-font]')) families(); markDirty(); });
+  let rebuildPreview = null;  // set by the preview section below
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const payload = { values: changedValues(), version: state.version };
@@ -1902,7 +1920,8 @@ Pages.site = () => {
     try {
       state = await api('PATCH', '/api/site', payload);
       render();
-      toast('Saved. Preview it, or publish to make it live.', 'ok');
+      toast('Saved. Publish to make it live.', 'ok');
+      if (state.preview.built && rebuildPreview) rebuildPreview();  // keep "Open preview" matching what's saved
     } catch (ex) {
       $('[data-save-msg]').textContent = 'Not saved';
       notice.hidden = false;
@@ -1948,9 +1967,10 @@ Pages.site = () => {
     const p = state.preview;
     job = job || p.job;
     const box = $('[data-preview-status]');
-    $('[data-open-preview]').hidden = !p.built;
+    const active = !!job && (job.state === 'running' || job.state === 'queued');
+    // never offer a preview older than the saved settings: it would show the old look
+    $('[data-open-preview]').hidden = !p.built || p.stale || active;
     if (!job) { box.hidden = true; return; }
-    const active = job.state === 'running' || job.state === 'queued';
     box.hidden = false;
     box.className = 'notice ' + (job.state === 'failed' ? 'error' : active ? '' : 'ok');
     box.textContent = active ? `Building the preview: ${job.phase}${job.total ? ` ${job.done}/${job.total}` : ''}…`
@@ -1964,23 +1984,29 @@ Pages.site = () => {
       renderPreview(job);
       if (job.state === 'running' || job.state === 'queued') { previewTimer = setTimeout(() => watch(id), 1000); return; }
       state.preview.built = job.state === 'done' || state.preview.built;
+      if (job.state === 'done') state.preview.stale = false;
       state.preview.job = job;
       renderPreview(job);
       if (job.state === 'done') toast('Preview ready: use "Open preview".', 'ok');
     } catch (e) { fail(e); }
   }
-  $('[data-build-preview]').addEventListener('click', async () => {
-    if (dirty && !(await confirmDialog('The preview uses the saved settings. Preview without your unsaved changes?', 'Preview anyway'))) return;
+  async function buildPreview() {
     try {
       const { job } = await api('POST', '/api/site/preview', {});
       renderPreview(job);
       watch(job.id);
     } catch (e) { fail(e); }
+  }
+  rebuildPreview = buildPreview;
+  $('[data-build-preview]').addEventListener('click', async () => {
+    if (dirty && !(await confirmDialog('The preview uses the saved settings. Preview without your unsaved changes?', 'Preview anyway'))) return;
+    buildPreview();
   });
 
   load().then(() => {
     const j = state && state.preview.job;
     if (j && (j.state === 'running' || j.state === 'queued')) watch(j.id);
+    else if (state && state.preview.stale) buildPreview();  // settings changed since the last preview
   });
 };
 

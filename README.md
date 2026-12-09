@@ -175,7 +175,7 @@ and similar apps).
 
 Keep the admin on your own network. Don't port-forward it; the public site is the bucket. The library
 mount must be **read-write**, because the admin moves photos and writes `gallery.yaml`. Mount `/config`
-read-write too to edit the site from the admin. Read-only works, but the Site page then only shows the
+read-write too to edit the site from the admin. Read-only works, but the Site tab then only shows the
 settings.
 
 **First run:** the admin prints a one-time setup code in its log (it is also in
@@ -219,12 +219,15 @@ means a stranger on your network can't claim the admin before you do. Forgot you
   uploaded right away.
 - **Publish**: one button renders new photos and uploads the site and the shares, with progress and a
   log. A dot on *Publish* means there are changes that aren't live yet.
-- **Site**: title, address, footer, theme, custom CSS, fonts, logo, the loading screen, the share defaults
-  and the watermark, with live samples of the loading screen and the watermark. **Preview** builds the real
-  site with the saved settings and opens it inside the admin, before anything is published. Saving writes
+- **Settings → Site**: title, address, footer, theme, custom CSS, fonts, logo, the loading screen, the share
+  defaults and the watermark, with live samples of the loading screen and the watermark. **Preview** builds the
+  real site with the saved settings and opens it inside the admin, before anything is published; saving
+  rebuilds it, so it always matches what's saved. Saving writes
   `site.yaml` (the previous version is kept as `site.yaml.bak`) and is checked exactly like a build, so a
   bad colour or a missing file is refused with a message. If `site.yaml` was edited by hand after the page
   loaded, the save stops instead of overwriting it. Comments in a hand-written `site.yaml` are not kept.
+- **Settings → General → Branding**: the admin's own name (instead of I-Mage) and logo (any image uploaded
+  under Site; otherwise the wizard hat), in the top bar, on the sign-in page and in browser tabs.
 - **Outbox and archive**: galleries that have run their course. A private gallery expires when its last
   share ends (expired or revoked); any gallery, public ones too, can also be given an **archive date**. After a
   **grace period** (7 days by default) it is due, and then, as set in Settings → Expired galleries and
@@ -302,7 +305,9 @@ still show in HDR.
   Public galleries never include originals. With downloads on, the client can download one photo from
   the viewer, **Download all**, or **Select photos** and download those. Several photos always come as one
   zip, decrypted in the client's browser. Chrome and Edge write it straight to a file the client picks;
-  other browsers (Brave, Safari, Firefox, phones) build it first, then save it as one download.
+  other desktop browsers (Brave, Safari, Firefox) build it first, then save it as one download. On phones
+  the photos go to the share sheet instead (Save Image to Photos, Save to Files, AirDrop…), up to 20 photos
+  or 300 MB at a time.
 - **Email**: with Settings → Email filled in (your SMTP server; a local relay needs only the server and a
   From address), every share has an **Email** button, and so does the link shown after making one. Each
   recipient gets their own email with the full link and an optional note. A share's password is never
@@ -368,7 +373,7 @@ value stops the build with a message instead of shipping a broken site.
 white or black: fixed, or `auto`, which picks whichever stands out against the photo under it. The mark is
 burned into the image files, at full resolution, before the thumbnails, display sizes and zoom tiles are
 made from it. Opening an image URL directly does not get around it. HDR is kept. Shares of a watermarked
-gallery are watermarked too; downloaded originals are not. The Site page shows a sample on one of your
+gallery are watermarked too; downloaded originals are not. The Site tab shows a sample on one of your
 photos. The logo must be a PNG or WebP (a transparent background works best); SVG logos only work on the
 loading screen. Changing the logo or any setting makes new image files on the next publish, and the old
 ones are removed from the bucket.
@@ -389,7 +394,7 @@ an `<img>` (never a canvas), because browsers only render HDR in images.
 | Variable | Default | |
 |---|---|---|
 | `LIBRARY_DIR` | `/library` | Galleries. Read-only is fine for the command line; the admin needs read-write. |
-| `CONFIG_DIR` | `/config` | `site.yaml`, themes and assets. Read-only is fine for the command line; the admin's Site page needs read-write. |
+| `CONFIG_DIR` | `/config` | `site.yaml`, themes and assets. Read-only is fine for the command line; the admin's Site tab needs read-write. |
 | `DATA_DIR` | `/data` | Renditions, the built site and app state. Use a local disk. |
 | `RENDITION_WIDTHS` | `400,800,1200,1600,2400,3200` | Width ladder |
 | `TILE_SIZE` | `512` | Zoom tile size |

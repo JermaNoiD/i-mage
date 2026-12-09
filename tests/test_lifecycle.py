@@ -81,8 +81,8 @@ def test_gallery_overrides_and_keep(library, store):
     assert st(library, store, 'grace_days: 0\n').state == 'due'
     s = st(library, store, 'grace_days: 0\nlifecycle: archive\n', action='off')
     assert (s.state, s.action) == ('due', 'archive')
-    s = st(library, store, 'grace_days: 0\nhold_until: 2026-12-20\n')  # "Keep" in the Outbox
-    assert s.state == 'waiting' and s.due_at == datetime(2026, 12, 20, tzinfo=timezone.utc)
+    s = st(library, store, 'grace_days: 0\nhold_until: 2026-12-20\n')  # "Keep" in the Outbox: through Dec 20
+    assert s.state == 'waiting' and s.due_at == datetime(2026, 12, 21, tzinfo=timezone.utc)
 
 
 def test_restore_restarts_the_clock(library, store):
@@ -90,6 +90,11 @@ def test_restore_restarts_the_clock(library, store):
     assert st(library, store, 'restored: 2026-12-01\n').state == 'ok'  # its old share ended before the restore
     store.create('clients/smith', ago(days=1))  # a new share since then, now ended
     assert st(library, store, 'restored: 2026-12-01\n').state == 'waiting'
+
+
+def test_share_ending_on_the_restore_day_does_not_count(library, store):
+    store.create('clients/smith', ago(hours=3))  # ended this morning, before today's restore
+    assert st(library, store, 'restored: 2026-12-08\n').state == 'ok'
 
 
 def test_bad_dates_are_refused(library):
@@ -202,7 +207,7 @@ def test_outbox_lists_and_keeps(outbox_api):
     assert api.get('/api/outbox')['due'] == []  # the gallery's own grace period wins
     api.send('PATCH', '/api/gallery?rel=clients/smith', {'settings': {'grace_days': ''}})
     kept = api.send('POST', '/api/outbox/keep', {'rel': 'clients/smith'})
-    assert kept['hold_until'] == (date.today() + timedelta(days=1)).isoformat()
+    assert kept['hold_until'] == (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat()
     assert api.get('/api/outbox')['due'] == []
     g = api.get('/api/gallery?rel=clients/smith')
     assert g['lifecycle']['state'] == 'waiting' and g['archive_dir'] is True

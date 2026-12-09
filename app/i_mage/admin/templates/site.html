@@ -1,14 +1,15 @@
 {% extends 'base.html' %}
-{% block title %}Site{% endblock %}
+{% block title %}Site · Settings{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>Site</h1>
+  <h1>Settings</h1>
   <div class="head-actions">
     <a class="btn ghost" href="{{ url_for('preview') }}" target="_blank" rel="noopener" data-open-preview hidden>Open preview</a>
     <button class="btn" type="button" data-build-preview>Preview</button>
     <a class="btn ghost" href="{{ url_for('publish') }}">Publish…</a>
   </div>
 </div>
+{% include '_settings_tabs.html' %}
 <p class="muted lead">How the public site and the share pages look. Changes are saved to <code data-site-file>site.yaml</code>; they go live when you publish.</p>
 <div class="notice" data-site-notice hidden></div>
 <div class="notice" data-preview-status hidden></div>

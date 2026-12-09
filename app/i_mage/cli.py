@@ -337,9 +337,8 @@ def cmd_archive(cfg: Config, args) -> int:
 
 
 def cmd_restore(cfg: Config, args) -> int:
-    from datetime import date
     from .lifecycle import restore_archive
-    restore_archive(cfg.library_dir, cfg.archive_dir, args.id, date.today())
+    restore_archive(cfg.library_dir, cfg.archive_dir, args.id, now_utc().date())  # UTC, like the due dates
     return 0
 
 

@@ -262,7 +262,7 @@ class Job:
 class Jobs:
     """Runs `python -m i_mage …` child processes one at a time and keeps their output."""
 
-    KEEP = 30
+    KEEP = 100  # job history kept (the Publish page shows 10/25/50/all of it)
 
     def __init__(self, data_dir: str, env: dict | None = None):
         self.history_path = os.path.join(data_dir, 'admin', 'jobs.json')

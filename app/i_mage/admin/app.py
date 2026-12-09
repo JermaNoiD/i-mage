@@ -36,7 +36,7 @@ from .state import AdminState
 
 log = logging.getLogger('i_mage.admin')
 HERE = os.path.dirname(__file__)
-OPEN_ENDPOINTS = {'login', 'setup', 'static', 'healthz'}
+OPEN_ENDPOINTS = {'login', 'setup', 'static', 'healthz', 'brand_logo'}
 
 
 class Services:
@@ -189,6 +189,7 @@ def create_app(cfg: Config | None = None, services: Services | None = None, star
     @app.context_processor
     def _globals():
         return {'version': __version__, 'user': g.get('user'), 'csrf': session.get('csrf', ''),
+                'brand_name': svc.settings.get('branding.name') or 'I-Mage', 'brand_logo': _brand_logo_path(),
                 'email_on': svc.mailer.enabled,
                 'cfg': cfg, 'asset': _asset_url, 'photo_accept': ','.join(PHOTO_EXTENSIONS),
                 'photo_labels': LABELS.replace('JPEG, ', '')}
@@ -387,6 +388,33 @@ def create_app(cfg: Config | None = None, services: Services | None = None, star
         resp.status_code = status
         resp.headers['X-I-Mage-Preview'] = '1'
         resp.headers['Content-Security-Policy'] = PREVIEW_CSP  # the site's own policy (inline styles allowed)
+        return resp
+
+    def _brand_logo_path():
+        """The uploaded image chosen as the admin's logo, or None (then the hood is shown)."""
+        rel = svc.settings.get('branding.logo')
+        if not rel:
+            return None
+        try:
+            return svc.site.asset_path(rel)
+        except LibraryError:
+            return None  # deleted since: fall back to the hood
+
+    @app.template_filter('brand_version')
+    def _brand_version(path):
+        try:
+            return int(os.path.getmtime(path))
+        except OSError:
+            return 0
+
+    @app.get('/brand-logo')
+    def brand_logo():
+        # open to signed-out visitors (sign-in page), but only ever the one image chosen in Branding
+        path = _brand_logo_path()
+        if not path:
+            abort(404)
+        resp = send_from_directory(os.path.dirname(path), os.path.basename(path), max_age=300)
+        resp.headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; sandbox"  # SVG: no scripts
         return resp
 
     @app.get('/site-assets/<path:rel>')

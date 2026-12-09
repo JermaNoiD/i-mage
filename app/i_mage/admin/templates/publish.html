@@ -11,6 +11,12 @@
 <p class="muted lead">Renders any new photos, then uploads the public site and the active shares to the bucket. Only what changed is uploaded.</p>
 <div class="notice" data-publish-state></div>
 <section data-current class="card stack" hidden></section>
-<h2>History</h2>
+<div class="section-head">
+  <h2>History</h2>
+  <span class="muted" data-history-note></span>
+  <label class="inline push-right">Show <select data-history-count aria-label="How many jobs to show">
+    <option value="10">10</option><option value="25">25</option><option value="50">50</option><option value="0">All</option>
+  </select></label>
+</div>
 <div data-history class="list"></div>
 {% endblock %}
