@@ -24,8 +24,47 @@ from dataclasses import dataclass, field
 import yaml
 
 from .formats import PHOTO_EXTENSIONS  # noqa: E402  (JPEG first; see formats.py)
-SKIP_DIRS = {'@eaDir', '#recycle', '#snapshot', '.git'}
 GALLERY_FILE = 'gallery.yaml'
+
+# ----- clutter: what NASes, file browsers and OSes leave in folders ----------------------------------
+# One rule instead of a list of brand names: a FOLDER whose name starts with one of these is never a
+# gallery or a photo folder (Synology @eaDir / #recycle / #snapshot, QNAP .@__thumb, Windows $RECYCLE.BIN,
+# ~ temp folders, .git, macOS .Trashes …). A FILE is clutter if it is hidden (macOS ._x.jpg AppleDouble
+# copies, .DS_Store) or a known thumbnail/settings file. Photos may start with @ # $ ~ ("#1.jpg").
+# Settings -> Inbox and ingest -> "Also skip" adds names or patterns (SKIP_NAMES for command-line jobs).
+CLUTTER_DIR_PREFIXES = ('.', '@', '#', '$', '~')
+CLUTTER_FILES = {'thumbs.db', 'ehthumbs.db', 'desktop.ini', 'icon\r'}
+_extra_skips: tuple = ()
+
+
+def set_skip_patterns(text: str) -> None:
+    """Extra names to skip: comma- or line-separated, shell patterns allowed (Previews, *.tmp)."""
+    global _extra_skips
+    _extra_skips = tuple(p.strip().lower() for p in re.split(r'[,\n]', text or '') if p.strip())
+
+
+def _extra(name: str) -> bool:
+    if not _extra_skips:
+        return False
+    import fnmatch
+    low = name.lower()
+    return any(fnmatch.fnmatchcase(low, p) for p in _extra_skips)
+
+
+def is_clutter_dir(name: str) -> bool:
+    return name.startswith(CLUTTER_DIR_PREFIXES) or _extra(name)
+
+
+def is_clutter_file(name: str) -> bool:
+    return name.startswith('.') or name.lower() in CLUTTER_FILES or _extra(name)
+
+
+def is_disposable(name: str, is_dir: bool) -> bool:
+    """Built-in clutter only (never the user's own skip patterns): safe to delete with an emptied folder."""
+    return name.startswith(CLUTTER_DIR_PREFIXES) if is_dir else (name.startswith('.') or name.lower() in CLUTTER_FILES)
+
+
+set_skip_patterns(os.getenv('SKIP_NAMES', ''))
 
 
 class LibraryError(ValueError):
@@ -184,8 +223,8 @@ class Library:
             raise LibraryError(f'Library folder {self.root} does not exist')
         out = []
         for dirpath, dirnames, filenames in os.walk(self.root):
-            dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith(('.', '_')))
-            photos = [f for f in filenames if f.lower().endswith(PHOTO_EXTENSIONS) and not f.startswith('.')]
+            dirnames[:] = sorted(d for d in dirnames if not is_clutter_dir(d) and not d.startswith('_'))
+            photos = [f for f in filenames if f.lower().endswith(PHOTO_EXTENSIONS) and not is_clutter_file(f)]
             if not photos and GALLERY_FILE not in filenames:
                 continue
             settings_path = os.path.join(dirpath, GALLERY_FILE)

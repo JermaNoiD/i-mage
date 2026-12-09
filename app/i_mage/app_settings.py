@@ -98,6 +98,9 @@ INBOX = Section('inbox', 'Inbox and ingest', 'admin', (
     Field('ingest.interval', 'Check every (seconds)', 'int', 30, min=5, max=3600),
     Field('ingest.settle', 'Wait until a file is unchanged for (seconds)', 'int', 10,
           'So a file still being copied in is never picked up half-written.', min=2, max=600),
+    Field('ingest.skip', 'Also skip', 'text', '',
+          'Folders and files named like this are never photos or galleries, e.g. Previews, *.tmp (comma-separated). '
+          'Hidden files and folders starting with . @ # $ or ~ (NAS thumbnail caches, recycle bins) are always skipped.'),
     Field('inbox.grouping', 'Group the Inbox', 'choice', 'import',
           choices=(('import', 'By import (each upload or ingest run)'), ('date', 'By the day the photo was taken'))),
     Field('inbox.duplicates', 'Photos already in the library', 'choice', 'skip',

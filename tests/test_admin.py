@@ -315,40 +315,104 @@ def _ingest_folder(services, cfg, folder, files):
     return services.ws.ingest_once()
 
 
-def test_ingest_folder_becomes_one_batch_offered_as_a_gallery(api, services, cfg):
+def _inbox_batch(api, batch):
+    return [b for b in api.get('/api/inbox')['batches'] if b['name'] == batch][0]
+
+
+def _make(api, galleries, visibility='private', status=200):
+    r = api.c.post('/api/inbox/galleries', json={'visibility': visibility, 'galleries': galleries},
+                   headers={'X-CSRF-Token': csrf(api.c)})
+    assert r.status_code == status, r.get_json()
+    return r.get_json()
+
+
+def test_ingest_folder_is_one_batch_that_keeps_its_subfolders(api, services, cfg):
     services.settings.update({'inbox.grouping': 'date'})  # folders stay together even when grouping by day
     r = _ingest_folder(services, cfg, 'Smith Wedding', {'a.jpg': make_sdr_jpeg(120, 80), 'b.jpg': make_sdr_jpeg(90, 80),
-                                                        'Ceremony/c.jpg': make_sdr_jpeg(80, 80)})
-    assert r['added'] == 3 and len(r['folders']) == 1
+                                                        'Ceremony/c.jpg': make_sdr_jpeg(80, 80),
+                                                        'Reception/Dance/d.jpg': make_sdr_jpeg(70, 70)})
+    assert r['added'] == 4 and len(r['folders']) == 1
     batch = r['folders'][0]
-    # more photos arriving later in the same folder join the same batch
-    r2 = _ingest_folder(services, cfg, 'Smith Wedding', {'d.jpg': make_sdr_jpeg(70, 80)})
-    assert r2['folders'] == [batch]
-    inbox = api.get('/api/inbox')['batches']
-    [b] = [b for b in inbox if b['name'] == batch]
-    assert b['folder'] == 'Smith Wedding' and len(b['photos']) == 4
-    h = {'X-CSRF-Token': csrf(api.c)}
-    assert api.c.post('/api/inbox/folder/gallery', json={'batch': batch, 'title': ''}, headers=h).status_code == 400
-    res = api.c.post('/api/inbox/folder/gallery', json={'batch': batch, 'title': 'Smith Wedding', 'visibility': 'unlisted'},
-                     headers=h).get_json()
-    assert res['gallery'] == 'smith-wedding' and len(res['moved']) == 4
+    r2 = _ingest_folder(services, cfg, 'Smith Wedding', {'Ceremony/e.jpg': make_sdr_jpeg(70, 80)})
+    assert r2['folders'] == [batch]  # more photos arriving later join the same batch, in their subfolder
+    b = _inbox_batch(api, batch)
+    assert b['folder'] == 'Smith Wedding'
+    assert sorted((p['sub'], p['name']) for p in b['photos']) == [
+        ('', 'a.jpg'), ('', 'b.jpg'), ('Ceremony', 'c.jpg'), ('Ceremony', 'e.jpg'), ('Reception/Dance', 'd.jpg')]
+
+
+def test_inbox_photos_become_galleries_per_folder_or_all_in_one(api, services, cfg):
+    r = _ingest_folder(services, cfg, 'Import', {'Smith Wedding/a.jpg': make_sdr_jpeg(120, 80),
+                                                 'Smith Wedding/Ceremony/c.jpg': make_sdr_jpeg(80, 80),
+                                                 'Jones Family/j.jpg': make_sdr_jpeg(90, 70),
+                                                 'Jones Family/k.jpg': make_sdr_jpeg(91, 70)})
+    batch = r['folders'][0]
+    rel = {p['name']: p['rel'] for p in _inbox_batch(api, batch)['photos']}
+    # one gallery per folder, names as edited in the dialog; Jones Family left out
+    res = _make(api, [{'title': 'Smith Wedding', 'photos': [rel['a.jpg']]},
+                      {'title': 'Smith Ceremony', 'photos': [rel['c.jpg']]}], 'unlisted')
+    assert [g['rel'] for g in res['galleries']] == ['smith-wedding', 'smith-ceremony']  # each its own top-level gallery
+    g = api.get('/api/gallery?rel=smith-ceremony')
+    assert g['title'] == 'Smith Ceremony' and g['settings']['visibility'] == 'unlisted' and [p['name'] for p in g['photos']] == ['c.jpg']
+    assert sorted(p['name'] for p in _inbox_batch(api, batch)['photos']) == ['j.jpg', 'k.jpg']  # untouched
+    assert not os.path.exists(os.path.join(cfg.inbox_dir, batch, 'Smith Wedding'))  # emptied subfolders pruned
+    # each can be removed on its own (not nested)
+    assert api.c.delete('/api/gallery?rel=smith-wedding', json={}, headers={'X-CSRF-Token': csrf(api.c)}).status_code == 200
+    # all in one, under a name already taken -> -2
+    res = _make(api, [{'title': 'Smith Ceremony', 'photos': [rel['j.jpg'], rel['k.jpg']]}])
+    assert res['galleries'] == [{'rel': 'smith-ceremony-2', 'title': 'Smith Ceremony', 'photos': 2}]
     assert not os.path.exists(os.path.join(cfg.inbox_dir, batch))  # the batch (and its marker) is gone
-    g = api.get('/api/gallery?rel=smith-wedding')
-    assert g['title'] == 'Smith Wedding' and g['settings']['visibility'] == 'unlisted' and len(g['photos']) == 4
-    # a second folder with the same name gets its own gallery folder
-    r3 = _ingest_folder(services, cfg, 'Smith Wedding', {'e.jpg': make_sdr_jpeg(60, 80)})
-    res = api.c.post('/api/inbox/folder/gallery', json={'batch': r3['folders'][0], 'title': 'Smith Wedding'}, headers=h).get_json()
-    assert res['gallery'] == 'smith-wedding-2'
 
 
-def test_ingest_folder_can_stay_an_ordinary_batch(api, services, cfg):
-    r = _ingest_folder(services, cfg, 'misc', {'a.jpg': make_sdr_jpeg(120, 80)})
+def test_making_galleries_checks_everything_first(api, services, cfg):
+    r = _ingest_folder(services, cfg, 'F', {'a.jpg': make_sdr_jpeg(120, 80), 'b.jpg': make_sdr_jpeg(121, 80)})
     batch = r['folders'][0]
+    rel = {p['name']: p['rel'] for p in _inbox_batch(api, batch)['photos']}
+    assert 'name' in _make(api, [{'title': '', 'photos': [rel['a.jpg']]}], status=400)['error']
+    assert 'one gallery' in _make(api, [{'title': 'X', 'photos': [rel['a.jpg']]},
+                                        {'title': 'Y', 'photos': [rel['a.jpg']]}], status=400)['error']
+    _make(api, [{'title': 'Good', 'photos': [rel['b.jpg']]}, {'title': 'Gone', 'photos': ['nope/x.jpg']}], status=400)
+    assert len(_inbox_batch(api, batch)['photos']) == 2  # nothing moved, and no gallery made
+    assert not os.path.exists(os.path.join(cfg.library_dir, 'good'))
+    assert _make(api, [{'title': 'X', 'photos': [rel['a.jpg']]}], visibility='everyone', status=400)
+
+
+def test_nas_and_os_clutter_is_never_a_photo(api, services, cfg):
+    """Synology @eaDir thumbnails (real JPEGs), macOS ._ copies, Windows Thumbs.db / $RECYCLE.BIN, QNAP .@__thumb:
+    none of them show up as photos, and they don't keep an emptied group alive."""
+    r = _ingest_folder(services, cfg, 'Shoot', {'a.jpg': make_sdr_jpeg(120, 80), 'Sub/b.jpg': make_sdr_jpeg(121, 80)})
+    batch = r['folders'][0]
+    bdir = os.path.join(cfg.inbox_dir, batch)
+    junk = {'@eaDir/a.jpg/SYNOPHOTO_THUMB_XL.jpg': make_sdr_jpeg(30, 20), '._a.jpg': b'\0\5\x16\7',
+            'Thumbs.db': b'x', 'Sub/@eaDir/b.jpg/SYNOPHOTO_THUMB_M.jpg': make_sdr_jpeg(31, 20),
+            '$RECYCLE.BIN/old.jpg': make_sdr_jpeg(32, 20), 'Sub/.@__thumb/b.jpg': make_sdr_jpeg(33, 20), '#snapshot/x.jpg': make_sdr_jpeg(34, 20)}
+    for rel, data in junk.items():
+        p = os.path.join(bdir, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        open(p, 'wb').write(data)
+    b = _inbox_batch(api, batch)
+    assert sorted((p['sub'], p['name']) for p in b['photos']) == [('', 'a.jpg'), ('Sub', 'b.jpg')]
+    _make(api, [{'title': 'Shoot', 'photos': [p['rel'] for p in b['photos']]}])
+    assert not os.path.exists(bdir)  # only clutter left: the group is gone, not an empty shell
+    assert batch not in [x['name'] for x in api.get('/api/inbox')['batches']]
+
+
+def test_extra_skip_names_from_settings(api, services, cfg):
     h = {'X-CSRF-Token': csrf(api.c)}
-    assert api.c.post('/api/inbox/folder/dismiss', json={'batch': batch}, headers=h).status_code == 200
-    [b] = [b for b in api.get('/api/inbox')['batches'] if b['name'] == batch]
-    assert b['folder'] == '' and len(b['photos']) == 1  # still in the Inbox, just not offered as a gallery
-    assert api.c.post('/api/inbox/folder/gallery', json={'batch': batch, 'title': 'x'}, headers=h).status_code == 400
+    assert api.c.patch('/api/settings', json={'values': {'ingest.skip': 'Previews, *.tmp.jpg'}}, headers=h).status_code == 200
+    try:
+        r = _ingest_folder(services, cfg, 'Job', {'a.jpg': make_sdr_jpeg(120, 80), 'Previews/p.jpg': make_sdr_jpeg(60, 40),
+                                                  'b.tmp.jpg': make_sdr_jpeg(61, 40)})
+        assert r['added'] == 1
+        assert os.path.exists(os.path.join(cfg.ingest_dir, 'Job', 'Previews', 'p.jpg'))  # left where it is
+    finally:
+        api.c.patch('/api/settings', json={'values': {'ingest.skip': ''}}, headers=h)
+
+
+def test_folder_marker_from_063_still_reads(services, cfg):
+    batch = services.ws.new_batch('old')
+    open(os.path.join(cfg.inbox_dir, batch, '.i-mage-folder'), 'w').write('Old Folder')
+    assert services.ws.batch_meta(batch) == {'folder': 'Old Folder'}
 
 
 def test_ingest_copy_mode_leaves_files_and_imports_once(services, cfg):

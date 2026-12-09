@@ -99,7 +99,8 @@ def inbox():
     batches = []
     for b in s.ws.batches():
         batches.append({'name': b['name'], 'mtime': b['mtime'], 'folder': b.get('folder', ''),
-                        'photos': [_photo('inbox', p['path'], p['name'], p['size']) for p in b['photos']]})
+                        'photos': [dict(_photo('inbox', p['path'], p['name'], p['size']), sub=p.get('sub', ''))
+                                   for p in b['photos']]})
     return jsonify(batches=batches, ingest=s.ingester.status(), trash=s.ws.trash_summary(),
                    grouping=s.settings.get('inbox.grouping'), max_upload_mb=s.cfg.max_upload_mb,
                    formats={'extensions': list(PHOTO_EXTENSIONS), 'labels': LABELS},
@@ -115,40 +116,49 @@ def new_batch():
     return jsonify(batch=s.ws.new_batch(str(data.get('label') or 'Upload')))
 
 
-@bp.post('/inbox/folder/gallery')
-def folder_to_gallery():
-    """A folder that came in through the ingest folder becomes a gallery: create it, move every photo."""
+@bp.post('/inbox/galleries')
+def inbox_to_galleries():
+    """Make galleries from Inbox photos: {visibility, galleries: [{title, photos: [inbox rel, ...]}, ...]}.
+    Each is a top-level gallery of its own (base-2 if the name is taken). Everything is checked before
+    anything moves."""
     data = body()
     s = svc()
-    batch = str(data.get('batch') or '')
-    if not batch or not s.ws.batch_folder(batch):
-        raise ApiError('That Inbox group did not come from a folder.')
-    title = str(data.get('title') or '').strip()
-    if not title:
-        raise ApiError('Give the new gallery a name.')
     visibility = data.get('visibility', 'private')
     if visibility not in VISIBILITIES:
         raise ApiError('visibility must be public, unlisted or private')
-    batch_dir = s.ws._batch_dir(batch)
-    refs = [('inbox', s.ws.rel('inbox', p['path'])) for p in s.ws._photos_in(batch_dir)]
-    if not refs:
-        raise ApiError('That folder has no photos left in the Inbox.')
-    rel = s.ws.create_gallery(_free_rel(slugify(title) or 'gallery'), title, visibility)
-    moved = s.ws.move_to_gallery(refs, rel)
-    s.ws._prune_batch(batch_dir)
+    wanted = data.get('galleries')
+    if not isinstance(wanted, list) or not wanted or len(wanted) > 200:
+        raise ApiError('which galleries?')
+    plan, seen = [], set()
+    for g in wanted:
+        if not isinstance(g, dict):
+            raise ApiError('bad gallery')
+        title = str(g.get('title') or '').strip()
+        photos = g.get('photos')
+        if not title:
+            raise ApiError('Every gallery needs a name.')
+        if not isinstance(photos, list) or not photos or not all(isinstance(p, str) for p in photos):
+            raise ApiError(f'“{title}” has no photos.')
+        for rel in photos:
+            if rel in seen:
+                raise ApiError('A photo can only go into one gallery.')
+            seen.add(rel)
+            try:
+                s.ws.resolve('inbox', rel)
+            except CurateError as e:
+                raise ApiError(f'Some photos are no longer in the Inbox; reload and try again. ({e})') from e
+        plan.append((title, photos))
+    made, moved, dupes = [], [], []
+    for title, photos in plan:
+        rel = s.ws.create_gallery(_free_rel(slugify(title) or 'gallery'), title, visibility)
+        r = s.ws.move_to_gallery([('inbox', p) for p in photos], rel)
+        made.append({'rel': rel, 'title': title, 'photos': len(r['moved'])})
+        log.info('Inbox -> gallery %s (%r): %d moved, %d already there; %d asked for', rel, title, len(r['moved']),
+                 len(r['duplicates']), len(photos))
+        moved += r['moved']
+        dupes += r['duplicates']
     s.state.touch()
-    return jsonify(gallery=rel, moved=moved['moved'], duplicates=moved['duplicates'])
-
-
-@bp.post('/inbox/folder/dismiss')
-def folder_dismiss():
-    data = body()
-    s = svc()
-    batch = str(data.get('batch') or '')
-    if not batch:
-        raise ApiError('which Inbox group?')
-    s.ws.forget_folder(batch)
-    return jsonify(ok=True)
+    return jsonify(galleries=made, moved=moved, duplicates=dupes)
 
 
 @bp.put('/upload')
@@ -524,6 +534,8 @@ def settings_patch():
     data = body()
     s = svc()
     values = s.settings.update(data.get('values') or {})
+    from ..library import set_skip_patterns
+    set_skip_patterns(values.get('ingest.skip', ''))
     s.ingester.poke()
     return jsonify(values=values)
 
@@ -801,9 +813,19 @@ def gallery_zip():
 # ----- quick share: a selection of Inbox photos -> a private gallery + a share, in one step --------------------
 
 def _free_rel(base: str) -> str:
+    """`base`, or base-2, base-3… A folder that only holds other galleries (no gallery.yaml, no photos of
+    its own) is free: it becomes a gallery around them."""
     lib = svc().cfg.library_dir
+
+    def taken(rel):
+        path = os.path.join(lib, *rel.split('/'))
+        if not os.path.exists(path):
+            return False
+        if not os.path.isdir(path) or os.path.exists(os.path.join(path, 'gallery.yaml')):
+            return True
+        return any(is_photo_name(n) for n in os.listdir(path))
     rel, n = base, 2
-    while os.path.exists(os.path.join(lib, *rel.split('/'))):
+    while taken(rel):
         rel = f'{base}-{n}'
         n += 1
     return rel

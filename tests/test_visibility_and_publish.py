@@ -56,6 +56,6 @@ def test_upload_concurrency_setting_reaches_jobs(api, services, monkeypatch):
     assert 'publish' in [s['id'] for s in r['schema']]
     assert r['values']['publish.workers'] == services.cfg.publish_workers  # default: PUBLISH_WORKERS
     assert api.send('PATCH', '/api/settings', {'values': {'publish.workers': 48}})['values']['publish.workers'] == 48
-    assert services.jobs.env_hook() == {'PUBLISH_WORKERS': '48'}
+    assert services.jobs.env_hook() == {'PUBLISH_WORKERS': '48', 'SKIP_NAMES': ''}
     bad = api.c.patch('/api/settings', json={'values': {'publish.workers': 500}}, headers={'X-CSRF-Token': csrf(api.c)})
     assert bad.status_code == 400

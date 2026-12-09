@@ -1109,22 +1109,14 @@ Pages.inbox = () => {
     if (!data.batches.length) {
       fill(batchesBox, el('div', { class: 'empty' }, 'The Inbox is empty. Upload photos or drop them in the ingest folder.'));
     } else {
+      const waiting = data.batches.filter((b) => b.folder);
+      const bulk = waiting.length >= 2 ? allFoldersBar(waiting) : null;
       const sections = data.batches.map((b) => {
         const v = grid.view(b.photos);
         if (!v.length) return null;
-        if (b.folder) return folderSection(b, v, shown);
-        shown.push(...v);
-        const g = el('div', { class: 'grid' });
-        grid.renderInto(g, v);
-        const bytes = v.reduce((n, p) => n + p.size, 0);
-        const count = v.length < b.photos.length ? `${v.length} of ${plural(b.photos.length, 'photo')}` : plural(v.length, 'photo');
-        return el('section', { class: 'batch' },
-          el('div', { class: 'batch-head' }, el('h2', { text: b.name || 'Loose in the Inbox folder' }),
-            el('span', { class: 'muted', text: `${count} · ${fmtBytes(bytes)}` }),
-            el('button', { class: 'btn ghost small', type: 'button', onclick: () => grid.selectAll(v) }, 'Select all')),
-          g);
+        return b.folder ? folderSection(b, v, shown) : batchSection(b, v, shown);
       }).filter(Boolean);
-      fill(batchesBox, ...(sections.length ? sections : [el('div', { class: 'empty' }, 'No photos match these tags.')]));
+      fill(batchesBox, ...(sections.length ? [bulk, ...sections].filter(Boolean) : [el('div', { class: 'empty' }, 'No photos match these tags.')]));
     }
     grid.shown = shown;
     selectEverything.hidden = !shown.length;
@@ -1133,56 +1125,169 @@ Pages.inbox = () => {
     grid.refreshSelection();
   }
 
-  // A folder that came in through the ingest folder: offer it as a gallery, or open it to browse its photos.
-  const openFolders = new Set();
+  // ----- making galleries from Inbox photos -----
+  // A folder from the ingest folder is one Inbox group that keeps its subfolders. "Make galleries…" opens
+  // a dialog that says exactly which photos it will use (the selected ones, else all of them) and, when
+  // they come from more than one folder, asks: one gallery per folder (names editable) or all in one.
+  const openFolders = new Set();   // folder groups that are open
+  // the name to suggest for a group: "2026-12-09 10.30 From Smith Wedding" -> "Smith Wedding"
+  // (a second group in the same minute is "2026-12-09 10-2.30 …")
+  const labelOf = (name) => name.replace(/^\d{4}-\d{2}-\d{2} \d{2}(-\d+)?\.\d{2} /, '').replace(/^From /, '')
+    .replace(/^(Upload|Ingest|Returned)$/, '');
+
+  // items: [{ p: photo, key: its folder, path: how to show that folder, name: suggested gallery name }]
+  function galleryDialog(items, { scopeText, oneName }) {
+    const sel = items.filter((it) => grid.selected.has(grid.id(it.p)));
+    const use = sel.length ? sel : items;
+    const groups = [];
+    for (const it of use) {
+      let g = groups.find((x) => x.key === it.key);
+      if (!g) groups.push(g = { key: it.key, path: it.path, name: it.name, photos: [] });
+      g.photos.push(it.p);
+    }
+    const many = groups.length > 1;
+    const vis = el('select', { 'aria-label': 'Who can see them' },
+      el('option', { value: 'private' }, 'Private'), el('option', { value: 'unlisted' }, 'Unlisted'), el('option', { value: 'public' }, 'Public'));
+    const err = el('p', { class: 'error', hidden: true });
+    const go = el('button', { class: 'btn primary', type: 'submit' });
+    const oneInput = el('input', { value: oneName || (groups[0] && groups[0].name) || '', maxlength: 120, 'aria-label': 'Gallery name', required: !many });
+    const rows = groups.map((g) => {
+      const on = el('input', { type: 'checkbox', checked: true, 'aria-label': 'Make this gallery' });
+      const name = el('input', { value: g.name, maxlength: 120, 'aria-label': `Name for ${g.path}` });
+      on.addEventListener('change', () => { name.disabled = !on.checked; update(); });
+      return { g, on, name, row: el('label', { class: 'gd-row' }, on,
+        el('span', { class: 'gd-path' }, el('span', { text: g.path }), el('span', { class: 'muted', text: plural(g.photos.length, 'photo') })), name) };
+    });
+    const perFolder = el('input', { type: 'radio', name: 'gd-mode', value: 'folders', checked: true });
+    const allInOne = el('input', { type: 'radio', name: 'gd-mode', value: 'one' });
+    const list = el('div', { class: 'gd-rows' }, ...rows.map((r) => r.row));
+    const oneBox = el('label', { class: 'gd-one' }, 'Gallery name', oneInput);
+    function update() {
+      const mode = !many || allInOne.checked ? 'one' : 'folders';
+      list.hidden = mode !== 'folders';
+      oneBox.hidden = mode !== 'one';
+      const n = rows.filter((r) => r.on.checked).length;
+      go.textContent = mode === 'one' ? 'Create gallery' : `Create ${plural(n, 'gallery', 'galleries')}`;
+      go.disabled = mode === 'folders' && !n;
+    }
+    perFolder.addEventListener('change', update);
+    allInOne.addEventListener('change', update);
+    const total = use.length;
+    const d = el('dialog', { class: 'modal gallery-dialog' },
+      el('form', { class: 'stack', onsubmit: async (e) => {
+        e.preventDefault();
+        if (e.submitter && e.submitter.value === 'cancel') { d.close(); return; }
+        const one = !many || allInOne.checked;
+        const galleries = one ? [{ title: oneInput.value.trim(), photos: use.map((it) => it.p.rel) }]
+          : rows.filter((r) => r.on.checked).map((r) => ({ title: r.name.value.trim(), photos: r.g.photos.map((p) => p.rel) }));
+        if (galleries.some((g) => !g.title)) { err.textContent = 'Every gallery needs a name.'; err.hidden = false; return; }
+        go.disabled = true;
+        try {
+          const r = await api('POST', '/api/inbox/galleries', { visibility: vis.value, galleries });
+          d.close();
+          toast(r.galleries.length === 1 ? `Gallery “${r.galleries[0].title}” created with ${plural(r.moved.length, 'photo')}`
+            : `${plural(r.galleries.length, 'gallery', 'galleries')} created with ${plural(r.moved.length, 'photo')}`, 'ok');
+          grid.clear();
+          load();
+        } catch (ex) { err.textContent = ex.message; err.hidden = false; go.disabled = false; }
+      } },
+        el('h2', { text: many ? 'Make galleries' : 'Make a gallery' }),
+        el('p', { class: 'gd-scope', text: sel.length ? `Your ${plural(total, 'selected photo')}` + (many ? `, from ${plural(groups.length, 'folder')}.` : '.')
+          : scopeText + (many ? `: ${plural(total, 'photo')} in ${plural(groups.length, 'folder')}.` : `: ${plural(total, 'photo')}.`) }),
+        many ? el('div', { class: 'gd-modes' },
+          el('label', { class: 'check' }, perFolder, 'One gallery per folder, named after it'),
+          el('label', { class: 'check' }, allInOne, 'All in one gallery')) : null,
+        many ? list : null, oneBox,
+        el('label', { class: 'gd-vis' }, 'Who can see them', vis),
+        err,
+        el('div', { class: 'row end' },
+          el('button', { class: 'btn ghost', type: 'submit', value: 'cancel', formnovalidate: true }, 'Cancel'), go)));
+    document.body.append(d);
+    d.addEventListener('close', () => d.remove());
+    update();
+    d.showModal();
+  }
+
+  // a folder group's photos as dialog items; `under` limits them to one subfolder and what's inside it
+  function folderItems(b, v, under) {
+    return v.filter((p) => !under || p.sub === under || (p.sub || '').startsWith(under + '/')).map((p) => ({
+      p, key: b.name + '|' + (p.sub || ''),
+      path: [b.folder, ...(p.sub ? p.sub.split('/') : [])].join(' / '),
+      name: p.sub ? p.sub.split('/').pop() : b.folder,
+    }));
+  }
+
+  function photoCount(v, all) {
+    const bytes = v.reduce((n, p) => n + p.size, 0);
+    const count = v.length < all.length ? `${v.length} of ${plural(all.length, 'photo')}` : plural(v.length, 'photo');
+    return `${count} · ${fmtBytes(bytes)}`;
+  }
+
+  // An ordinary group (an upload, the Ingest batch, a day)
+  function batchSection(b, v, shown) {
+    shown.push(...v);
+    const g = el('div', { class: 'grid' });
+    grid.renderInto(g, v);
+    return el('section', { class: 'batch' },
+      el('div', { class: 'batch-head' }, el('h2', { text: b.name || 'Loose in the Inbox folder' }),
+        el('span', { class: 'muted', text: photoCount(v, b.photos) }),
+        el('button', { class: 'btn ghost small', type: 'button', onclick: () => grid.selectAll(v) }, 'Select all'),
+        b.name ? el('button', { class: 'btn small', type: 'button', onclick: () => galleryDialog(
+          v.map((p) => ({ p, key: b.name, path: b.name, name: labelOf(b.name) })),
+          { scopeText: 'All the photos in this group', oneName: labelOf(b.name) }) }, 'Make gallery…') : null),
+      g);
+  }
+
   function folderSection(b, v, shown) {
     const open = openFolders.has(b.name);
     if (open) shown.push(...v);
-    const bytes = v.reduce((n, p) => n + p.size, 0);
-    const count = v.length < b.photos.length ? `${v.length} of ${plural(b.photos.length, 'photo')}` : plural(v.length, 'photo');
-    const title = el('input', { value: b.folder.replace(/_+/g, ' ').replace(/\s+/g, ' ').trim(), maxlength: 120,
-      'aria-label': 'Gallery name' });
-    const vis = el('select', { 'aria-label': 'Who can see it' },
-      el('option', { value: 'private' }, 'Private'), el('option', { value: 'unlisted' }, 'Unlisted'), el('option', { value: 'public' }, 'Public'));
-    const create = el('button', { class: 'btn primary small', type: 'submit' }, 'Create gallery');
-    const offer = el('form', { class: 'folder-offer', onsubmit: async (e) => {
-      e.preventDefault();
-      create.disabled = true;
-      try {
-        const r = await api('POST', '/api/inbox/folder/gallery', { batch: b.name, title: title.value, visibility: vis.value });
-        toast(`Gallery “${title.value.trim()}” created with ${plural(r.moved.length, 'photo')}`, 'ok');
-        openFolders.delete(b.name);
-        grid.clear();
-        load();
-      } catch (ex) { fail(ex); create.disabled = false; }
-    } },
-      el('span', { class: 'folder-offer-label', text: 'Make a gallery from this folder' }), title, vis, create,
-      el('button', { class: 'btn ghost small', type: 'button', title: 'Keep the photos in the Inbox as an ordinary group',
-        onclick: async () => {
-          try { await api('POST', '/api/inbox/folder/dismiss', { batch: b.name }); openFolders.add(b.name); load(); } catch (ex) { fail(ex); }
-        } }, 'Not a gallery'));
-    const toggle = el('button', { class: 'btn small', type: 'button', 'aria-expanded': String(open), onclick: () => {
-      if (open) openFolders.delete(b.name); else openFolders.add(b.name);
-      render();
-    } }, open ? 'Hide photos' : 'Show photos');
-    let body = null;
-    if (open) {
-      body = el('div', { class: 'grid' });
-      grid.renderInto(body, v);
-    } else {
-      // a peek: the first few thumbnails, click to open
-      body = el('button', { class: 'folder-peek', type: 'button', 'aria-label': `Show the ${plural(v.length, 'photo')}`,
+    const subs = [...new Set(v.map((p) => p.sub || ''))].sort((x, y) => (x === '' ? -1 : y === '' ? 1 : x.localeCompare(y)));
+    const nested = subs.some((s) => s);
+    const folders = new Set(b.photos.map((p) => p.sub || '')).size;
+    const head = el('div', { class: 'batch-head' },
+      el('span', { class: 'badge', text: 'Folder' }), el('h2', { text: b.folder }),
+      el('span', { class: 'muted', text: photoCount(v, b.photos) + (folders > 1 ? ` · ${plural(folders, 'folder')}` : '') }),
+      open ? el('button', { class: 'btn ghost small', type: 'button', onclick: () => grid.selectAll(v) }, 'Select all') : null,
+      el('button', { class: 'btn primary small', type: 'button', onclick: () => galleryDialog(folderItems(b, v),
+        { scopeText: 'All the photos in this folder', oneName: b.folder }) }, folders > 1 ? 'Make galleries…' : 'Make gallery…'),
+      el('button', { class: 'btn small', type: 'button', 'aria-expanded': String(open), onclick: () => {
+        if (open) openFolders.delete(b.name); else openFolders.add(b.name);
+        render();
+      } }, open ? 'Close folder' : 'Open folder'));
+    let body;
+    if (!open) {
+      body = el('button', { class: 'folder-peek', type: 'button', 'aria-label': `Open the folder (${plural(v.length, 'photo')})`,
         onclick: () => { openFolders.add(b.name); render(); } },
         ...v.slice(0, 6).map((p) => p.ready ? el('img', { src: previewSrc(p, 400), alt: '', loading: 'lazy', decoding: 'async' }) : el('span', { class: 'folder-peek-blank' })),
         v.length > 6 ? el('span', { class: 'folder-peek-more', text: `+${v.length - 6}` }) : null);
+    } else if (!nested) {
+      body = el('div', { class: 'grid' });
+      grid.renderInto(body, v);
+    } else {
+      body = el('div', { class: 'subfolders' }, ...subs.map((sub) => {
+        const sv = v.filter((p) => (p.sub || '') === sub);
+        const g = el('div', { class: 'grid' });
+        grid.renderInto(g, sv);
+        return el('section', { class: 'subfolder' },
+          el('div', { class: 'batch-head' },
+            el('h3', {}, [b.folder, ...(sub ? sub.split('/') : [])].join(' / ')),
+            el('span', { class: 'muted', text: photoCount(sv, b.photos.filter((p) => (p.sub || '') === sub)) }),
+            el('button', { class: 'btn ghost small', type: 'button', onclick: () => grid.selectAll(sv) }, 'Select all'),
+            sub ? el('button', { class: 'btn small', type: 'button', onclick: () => galleryDialog(folderItems(b, v, sub),
+              { scopeText: `All the photos in ${sub.split('/').pop()}`, oneName: sub.split('/').pop() }) }, 'Make gallery…') : null),
+          g);
+      }));
     }
-    return el('section', { class: 'batch folder-batch' },
-      el('div', { class: 'batch-head' },
-        el('span', { class: 'badge', text: 'Folder' }), el('h2', { text: b.folder }),
-        el('span', { class: 'muted', text: `${count} · ${fmtBytes(bytes)}` }),
-        open ? el('button', { class: 'btn ghost small', type: 'button', onclick: () => grid.selectAll(v) }, 'Select all') : null,
-        toggle),
-      offer, body);
+    return el('section', { class: 'batch folder-batch' }, head, body);
+  }
+
+  // Several folders waiting: one dialog for all of them.
+  function allFoldersBar(folders) {
+    const photos = folders.flatMap((b) => grid.view(b.photos));
+    return el('div', { class: 'folders-bar' },
+      el('span', { class: 'grow', text: `${plural(folders.length, 'folder')} from the ingest folder (${plural(photos.length, 'photo')})` }),
+      el('button', { class: 'btn primary small', type: 'button', onclick: () => galleryDialog(
+        folders.flatMap((b) => folderItems(b, grid.view(b.photos))), { scopeText: 'All the photos in these folders', oneName: '' }) }, 'Make galleries…'));
   }
 
   function renderIngest(ing) {

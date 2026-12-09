@@ -16,7 +16,11 @@ library/
   _trash/       deleted photos until the trash is emptied
 ```
 
-Folders named `@eaDir`, `#recycle`, or starting with `.` or `_` are skipped. Photo titles and captions
+System clutter is skipped everywhere (the library, the Inbox and the ingest folder): folders whose name
+starts with `.` `@` `#` `$` or `~` (NAS thumbnail caches like Synology's `@eaDir` or QNAP's `.@__thumb`,
+recycle bins, snapshots), hidden files (macOS `._` copies, `.DS_Store`) and `Thumbs.db`. Folders starting
+with `_` are the admin's own (`_inbox`, `_trash`). Anything else you want ignored: Settings → Inbox and
+ingest → **Also skip**. Photo titles and captions
 come from the photo's own metadata (`dc:title` and `dc:description`, as written by Lightroom, Capture One
 and similar apps). The admin edits `gallery.yaml` for you; by hand, every setting is optional:
 

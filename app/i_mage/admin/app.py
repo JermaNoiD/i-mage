@@ -27,7 +27,7 @@ from ..app_settings import AppSettings
 from ..auth import AuthError, Throttle, UserStore, check_password_rules
 from ..config import Config
 from ..formats import LABELS, PHOTO_EXTENSIONS, is_photo_name
-from ..library import LibraryError
+from ..library import LibraryError, is_clutter_dir, set_skip_patterns
 from ..curate import Workspace
 from ..services import Ingester, Jobs, Previews
 from ..shares import ShareStore
@@ -59,7 +59,9 @@ class Services:
         self.jobs = Jobs(cfg.data_dir, env=job_env)
         self.jobs.on_finish = self._job_finished
         # Jobs run the command line in a subprocess: hand it the admin's own settings.
-        self.jobs.env_hook = lambda: {'PUBLISH_WORKERS': str(self.settings.get('publish.workers'))}
+        self.jobs.env_hook = lambda: {'PUBLISH_WORKERS': str(self.settings.get('publish.workers')),
+                                      'SKIP_NAMES': self.settings.get('ingest.skip')}
+        set_skip_patterns(self.settings.get('ingest.skip'))
         self.throttle = Throttle()
         from ..mail import Mailer
         self.mailer = Mailer(self.settings, cfg.smtp_password)
@@ -76,9 +78,9 @@ class Services:
             root = self.ws.roots[area]
             for dirpath, dirnames, files in os.walk(root):
                 if area == 'library':  # the inbox/trash are walked as their own areas
-                    dirnames[:] = [d for d in dirnames if not d.startswith(('.', '_')) and d not in ('@eaDir', '#recycle')]
+                    dirnames[:] = [d for d in dirnames if not d.startswith('_') and not is_clutter_dir(d)]
                 else:
-                    dirnames[:] = [d for d in dirnames if not d.startswith('.')]
+                    dirnames[:] = [d for d in dirnames if not is_clutter_dir(d)]
                 paths += [os.path.join(dirpath, f) for f in files if is_photo_name(f)]
         return paths
 

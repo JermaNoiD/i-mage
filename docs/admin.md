@@ -24,15 +24,22 @@ Inbox is never published). Photos already in the library are recognised by their
 Set `INGEST_DIR` and the admin checks that folder every 30 seconds (Settings → Inbox and ingest). A file
 is only taken once it has stopped changing, so a copy in progress is never picked up half-written. Photos
 are moved into the Inbox, or copied if you prefer. Anything that isn't a supported photo is left where it
-is.
+is, and so is system clutter (NAS thumbnail caches, `._` files, recycle bins; see
+[Library](library.md#library-layout)).
 
-**A folder of photos** (`ingest/Smith Wedding/…`, subfolders included) comes in as one Inbox group named
-after it, offered as a new gallery:
+**A folder of photos** (`ingest/Smith Wedding/…`) comes in as one Inbox group named after it, with its
+subfolders kept. **Open folder** shows its photos grouped by the folder they're in.
 
-- **Create gallery**: the folder's name is filled in; pick who can see it and press the button. Every
-  photo moves into the new gallery.
-- **Show photos**: open the folder to look through it and select or move single photos as usual.
-- **Not a gallery**: keep the photos as an ordinary Inbox group.
+**Make galleries…** (on the folder, on any subfolder, or on any other Inbox group) opens a dialog that
+says which photos it will use: the ones you've selected, or else all of them. When those come from more
+than one folder, choose:
+
+- **One gallery per folder**: one row per folder, named after it. Edit the names, or untick a folder to
+  leave it in the Inbox.
+- **All in one gallery**, under one name.
+
+Each gallery made is a gallery of its own (a name that's taken gets `-2`). When several folders are
+waiting, a bar above them opens the same dialog for all of them at once.
 
 ## Tags, filters and sorting
 

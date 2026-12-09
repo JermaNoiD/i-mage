@@ -3,8 +3,9 @@
   <INBOX_DIR>/                 default <library>/_inbox (the library scan skips folders starting with _)
     2026-12-04 14.32 Upload/   one folder per import (or per capture day, see inbox.grouping)
     .incoming/                 files being received; moved into a batch once complete
-    2026-12-04 14.32 Smith/    a folder dropped in the ingest folder: one batch, named after it, with a
-      .i-mage-folder           marker holding the folder's name (the Inbox offers it as a new gallery)
+    2026-12-04 14.32 Smith/    a folder dropped in the ingest folder: one batch, named after it, keeping its
+      Ceremony/...             subfolders, with a .i-mage-folder marker (JSON: the folder's name). The Inbox
+      .i-mage-folder           shows it as a folder, and makes galleries from it and its subfolders.
   <TRASH_DIR>/                 default <library>/_trash: deleted photos until the trash is emptied
     2026-12-04/<where it was>/<file>
 
@@ -26,7 +27,8 @@ from datetime import datetime
 
 import yaml
 
-from .library import GALLERY_FILE, SKIP_DIRS, GallerySettings, Library, LibraryError, slugify
+from .library import (GALLERY_FILE, GallerySettings, Library, LibraryError, is_clutter_dir, is_clutter_file,
+                      is_disposable, slugify)
 from .formats import LABELS, PHOTO_EXTENSIONS as _EXTS, check as check_format, is_photo_name
 from .renditions import exif_summary_file
 
@@ -55,7 +57,7 @@ def safe_filename(name: str) -> str:
 
 def safe_segment(seg: str) -> str:
     seg = (seg or '').strip()
-    if (not seg or seg in ('.', '..') or seg.startswith(('.', '_')) or seg in SKIP_DIRS or len(seg) > 100
+    if (not seg or seg in ('.', '..') or seg.startswith('_') or is_clutter_dir(seg) or len(seg) > 100
             or re.search(r'[/\\\x00-\x1f]', seg)):
         raise CurateError(f'{seg!r} is not a usable folder name (no slashes, and not starting with . or _)')
     return seg
@@ -77,7 +79,17 @@ def _move(src: str, dest: str) -> None:
 
 
 def _is_photo(name: str) -> bool:
-    return is_photo_name(name)
+    return is_photo_name(name) and not is_clutter_file(name)
+
+
+def _only_clutter(folder: str, keep: tuple = ()) -> bool:
+    """True when `folder` holds nothing but built-in clutter (and `keep` names): it counts as empty."""
+    for n in os.listdir(folder):
+        if n in keep:
+            continue
+        if not is_disposable(n, os.path.isdir(os.path.join(folder, n))):
+            return False
+    return True
 
 
 def _taken_day(path: str) -> str:
@@ -124,7 +136,7 @@ class Workspace:
         parts = rel.split('/') if rel else []
         if any(p in ('', '.', '..') or p.startswith('.') for p in parts):
             raise CurateError(f'bad path {rel!r}')
-        if area == 'library' and any(p.startswith('_') or p in SKIP_DIRS for p in parts):
+        if area == 'library' and any(p.startswith('_') or is_clutter_dir(p) for p in parts):
             raise CurateError(f'bad path {rel!r}')  # the inbox/trash live under the library: reach them by area
         path = os.path.join(root, *parts)
         real = os.path.realpath(path)
@@ -150,7 +162,7 @@ class Workspace:
             other = os.path.realpath(self.roots[area])
             if os.path.realpath(path) == other or os.path.realpath(path).startswith(other + os.sep):
                 raise CurateError(f'{rel} is not a gallery')
-        if any(seg.startswith(('_', '.')) or seg in SKIP_DIRS for seg in rel.split('/')):
+        if any(seg.startswith('_') or is_clutter_dir(seg) for seg in rel.split('/')):
             raise CurateError(f'{rel} is not a gallery')
         return path
 
@@ -165,6 +177,17 @@ class Workspace:
                 out.append({'name': name, 'path': full, 'size': st.st_size, 'mtime': st.st_mtime})
         return out
 
+    def _photos_under(self, folder: str) -> list[dict]:
+        """Photos in `folder` and its subfolders, each with 'sub' = its subfolder path ('' at the top)."""
+        out = []
+        for dirpath, dirnames, _files in os.walk(folder):
+            dirnames[:] = sorted((d for d in dirnames if not is_clutter_dir(d)), key=str.lower)
+            sub = os.path.relpath(dirpath, folder).replace(os.sep, '/')
+            for p in self._photos_in(dirpath):
+                p['sub'] = '' if sub == '.' else sub
+                out.append(p)
+        return out
+
     def batches(self) -> list[dict]:
         root = self.roots['inbox']
         if not os.path.isdir(root):
@@ -172,12 +195,13 @@ class Workspace:
         out = []
         for name in os.listdir(root):
             full = os.path.join(root, name)
-            if name.startswith('.') or not os.path.isdir(full):
+            if is_clutter_dir(name) or not os.path.isdir(full):
                 continue
-            photos = self._photos_in(full)
+            meta = self.batch_meta(name)
+            photos = self._photos_under(full) if meta['folder'] else self._photos_in(full)
             if photos:
                 out.append({'name': name, 'photos': photos, 'mtime': os.path.getmtime(full),
-                            'folder': self.batch_folder(name)})
+                            'folder': meta['folder']})
             elif time.time() - os.path.getmtime(full) > 3600:
                 self._prune_batch(full)  # an upload that never sent anything
         loose = self._photos_in(root)  # files someone put straight into the inbox folder
@@ -194,33 +218,44 @@ class Workspace:
             os.makedirs(os.path.join(self.roots['inbox'], name))
         return name
 
-    def batch_folder(self, batch: str) -> str:
-        """The ingest folder a batch came from ('' for uploads and loose files)."""
+    def batch_meta(self, batch: str) -> dict:
+        """{'folder': the ingest folder a batch came from ('' for uploads and loose files)}."""
+        meta = {'folder': ''}
         if not batch:
-            return ''
+            return meta
         try:
             with open(os.path.join(self._batch_dir(batch), FOLDER_MARK), encoding='utf-8') as f:
-                return f.read().strip()[:200]
+                raw = f.read().strip()
         except OSError:
-            return ''
-
-    def forget_folder(self, batch: str) -> None:
-        """'Not a gallery': the batch stays in the Inbox as an ordinary batch."""
+            return meta
         try:
-            os.remove(os.path.join(self._batch_dir(batch), FOLDER_MARK))
-        except FileNotFoundError:
+            import json
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                meta['folder'] = str(data.get('folder') or '')[:200]
+                return meta
+        except ValueError:
             pass
+        meta['folder'] = raw[:200]  # 0.6.3 wrote the bare name
+        return meta
+
+    def batch_folder(self, batch: str) -> str:
+        return self.batch_meta(batch)['folder']
+
+    def _write_mark(self, batch: str, folder: str) -> None:
+        import json
+        with open(os.path.join(self._batch_dir(batch), FOLDER_MARK), 'w', encoding='utf-8') as f:
+            json.dump({'folder': folder}, f)
 
     def _folder_batch(self, folder: str) -> str:
         """The batch for an ingest folder: the one it is already arriving in, else a new one."""
         root = self.roots['inbox']
         if os.path.isdir(root):
             for name in sorted(os.listdir(root), reverse=True):
-                if not name.startswith('.') and os.path.isdir(os.path.join(root, name)) and self.batch_folder(name) == folder:
+                if not is_clutter_dir(name) and os.path.isdir(os.path.join(root, name)) and self.batch_folder(name) == folder:
                     return name
         batch = self.new_batch(folder)
-        with open(os.path.join(self._batch_dir(batch), FOLDER_MARK), 'w', encoding='utf-8') as f:
-            f.write(folder)
+        self._write_mark(batch, folder)
         return batch
 
     def _batch_dir(self, batch: str) -> str:
@@ -229,7 +264,7 @@ class Workspace:
         return os.path.join(self.roots['inbox'], safe_segment(batch))
 
     def receive(self, stream, filename: str, batch: str | None = None, limit: int | None = None,
-                label: str = 'Upload', keep_batch: bool = False) -> Received:
+                label: str = 'Upload', keep_batch: bool = False, subdir: str = '') -> Received:
         """Store one incoming photo (from a stream) in the Inbox. Hashes while writing, checks the format,
         skips it if the same photo is already in the library or Inbox (when inbox.duplicates = skip)."""
         name = safe_filename(filename)
@@ -270,6 +305,8 @@ class Workspace:
                 elif batch is None:
                     batch = self.new_batch(label)
                 folder = self._batch_dir(batch)
+                if subdir and batch:  # a subfolder of an ingested folder keeps its place
+                    folder = os.path.join(folder, *[safe_segment(p) for p in subdir.split('/') if p])
                 os.makedirs(folder, exist_ok=True)
                 final = _unique(folder, name)
                 dest = os.path.join(folder, final)
@@ -306,9 +343,9 @@ class Workspace:
         for dirpath, dirnames, filenames in os.walk(root):
             top = os.path.relpath(dirpath, root).replace(os.sep, '/').split('/')[0]
             top = '' if top == '.' else top
-            dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith('.'))
+            dirnames[:] = sorted(d for d in dirnames if not is_clutter_dir(d))
             for fname in sorted(filenames):
-                if fname.startswith('.'):
+                if is_clutter_file(fname):
                     continue
                 full = os.path.join(dirpath, fname)
                 if not _is_photo(fname):
@@ -328,11 +365,12 @@ class Workspace:
                     result['waiting'] += 1
                     continue
                 try:
-                    if top:  # a folder of photos: its own batch, whatever the grouping
+                    if top:  # a folder of photos: its own batch, whatever the grouping, subfolders kept
                         if top not in folders:
                             folders[top] = self._folder_batch(top)
+                        sub = '/'.join(os.path.relpath(dirpath, root).replace(os.sep, '/').split('/')[1:])
                         with open(full, 'rb') as f:
-                            r = self.receive(f, fname, folders[top], label=top, keep_batch=True)
+                            r = self.receive(f, fname, folders[top], label=top, keep_batch=True, subdir=sub)
                     else:
                         if batch is None and self.settings.get('inbox.grouping') != 'date':
                             batch = self.new_batch('Ingest')
@@ -386,11 +424,11 @@ class Workspace:
         for dirpath, _dirs, _files in sorted(os.walk(root), key=lambda t: -len(t[0])):
             if keep_root and os.path.abspath(dirpath) == os.path.abspath(root):
                 continue
-            if os.path.basename(dirpath).startswith('.') and dirpath != root:
+            if is_clutter_dir(os.path.basename(dirpath)) and dirpath != root:
                 continue
             try:
-                if not os.listdir(dirpath):
-                    os.rmdir(dirpath)
+                if _only_clutter(dirpath):  # emptied (Synology @eaDir, Thumbs.db, .DS_Store … don't count)
+                    shutil.rmtree(dirpath)
             except OSError:
                 pass
 
@@ -497,7 +535,7 @@ class Workspace:
                 raise CurateError(f'{len(using)} active share(s) show this gallery; revoke them first')
         with self.lock:
             subs = [d for d in os.listdir(folder) if os.path.isdir(os.path.join(folder, d))
-                    and not d.startswith(('.', '_')) and d not in SKIP_DIRS]
+                    and not d.startswith('_') and not is_clutter_dir(d)]
             if any(self._has_photos(os.path.join(folder, d)) for d in subs):
                 raise CurateError('this gallery has galleries inside it; move or delete those first')
             photos = [p['path'] for p in self._photos_in(folder)]
@@ -509,7 +547,7 @@ class Workspace:
             gy = os.path.join(folder, GALLERY_FILE)
             if os.path.exists(gy):
                 os.remove(gy)
-            left = [n for n in os.listdir(folder) if n not in ('@eaDir', '.DS_Store')]
+            left = not _only_clutter(folder)
             if not left:
                 shutil.rmtree(folder)
                 self._prune_empty_parents(os.path.dirname(folder))
@@ -577,13 +615,18 @@ class Workspace:
         return out
 
     def _prune_batch(self, folder: str) -> None:
+        """Remove `folder` (a batch or a subfolder in one) and the folders above it, up to and including its
+        batch, while they hold nothing but clutter (.DS_Store, Synology @eaDir …) and the folder marker."""
         inbox = os.path.realpath(self.roots['inbox'])
-        if os.path.dirname(os.path.realpath(folder)) == inbox:
+        folder = os.path.realpath(folder)
+        while folder.startswith(inbox + os.sep):
             try:
-                if not [n for n in os.listdir(folder) if n not in ('.DS_Store', FOLDER_MARK)]:
-                    shutil.rmtree(folder)
+                if not _only_clutter(folder, keep=(FOLDER_MARK,)):
+                    return
+                shutil.rmtree(folder)
             except OSError:
-                pass
+                return
+            folder = os.path.dirname(folder)
 
     def trash(self, refs: list[tuple[str, str]]) -> int:
         with self.lock:

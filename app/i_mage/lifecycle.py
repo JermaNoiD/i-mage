@@ -26,12 +26,11 @@ import zipfile
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 
-from .library import GALLERY_FILE, Gallery, Library, LibraryError
+from .library import GALLERY_FILE, Gallery, Library, LibraryError, is_clutter_dir, is_clutter_file, is_disposable
 
 ACTIONS = ('off', 'outbox', 'archive')
 FORMATS = ('folder', 'zip', 'tar')
 MANIFEST = 'archive.json'
-JUNK = ('@eaDir', '.DS_Store', '#recycle', 'Thumbs.db')
 
 
 class LifecycleError(LibraryError):
@@ -124,7 +123,7 @@ def statuses(library_dir: str, shares: list, default_action: str, default_grace:
 def _files(folder: str) -> list[str]:
     """The gallery's own files (photos, gallery.yaml, anything else at its top level); not sub-folders."""
     return sorted(n for n in os.listdir(folder)
-                  if os.path.isfile(os.path.join(folder, n)) and n not in JUNK and not n.startswith('.'))
+                  if os.path.isfile(os.path.join(folder, n)) and not is_clutter_file(n))
 
 
 def _unique(path: str) -> str:
@@ -149,7 +148,7 @@ def archive_gallery(library_dir: str, archive_dir: str, rel: str, fmt: str, shar
     folder = gal.path
     for d in os.listdir(folder):
         sub = os.path.join(folder, d)
-        if os.path.isdir(sub) and d not in JUNK and not d.startswith(('.', '_')):
+        if os.path.isdir(sub) and not is_clutter_dir(d) and not d.startswith('_'):
             for _dp, _dn, fs in os.walk(sub):
                 if fs:
                     raise LifecycleError(f'{rel} has folders inside it; archive or move those first')
@@ -202,7 +201,7 @@ def archive_gallery(library_dir: str, archive_dir: str, rel: str, fmt: str, shar
     # Only now, with a verified copy in place, do the originals leave the library.
     for n in names:
         os.remove(os.path.join(folder, n))
-    leftovers = [n for n in os.listdir(folder) if n not in JUNK]
+    leftovers = [n for n in os.listdir(folder) if not is_disposable(n, os.path.isdir(os.path.join(folder, n)))]
     if not leftovers:
         shutil.rmtree(folder)
         _prune_empty(os.path.dirname(folder), library_dir)
@@ -268,7 +267,7 @@ def list_archives(archive_dir: str) -> list[dict]:
         return []
     out = []
     for dirpath, dirnames, files in os.walk(archive_dir):
-        dirnames[:] = [d for d in dirnames if not d.startswith('.') and d not in JUNK]
+        dirnames[:] = [d for d in dirnames if not is_clutter_dir(d)]
         if MANIFEST in files:
             m = _read_manifest(dirpath)
             if m:

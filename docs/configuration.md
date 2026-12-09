@@ -16,6 +16,7 @@ secrets (`S3_KEY`, `S3_SECRET`, `SMTP_PASSWORD`) in `.env`.
 | `DATA_DIR` | `/data` | Image sizes, the built site, accounts and share keys. Use a local disk. |
 | `INBOX_DIR` / `TRASH_DIR` | `<library>/_inbox` / `<library>/_trash` | New and deleted photos. Keep them on the library's disk, so moves are instant. |
 | `INGEST_DIR` | (off) | A folder to watch for new photos |
+| `SKIP_NAMES` | | Extra folder and file names to ignore, comma-separated (`Previews, *.tmp`). The admin's Settings → Also skip sets it for the jobs it runs. |
 | `ARCHIVE_DIR` | (off) | Where expired galleries are archived. Without it they wait in the Outbox. |
 | `SMTP_PASSWORD` | | For Settings → Email, if the mail server needs a login |
 | `RENDER_WORKERS` | `2` | Photos rendered at once. Each 100 MP photo needs about 2 GB of RAM. |
