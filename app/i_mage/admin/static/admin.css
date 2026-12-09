@@ -367,3 +367,22 @@ html.locked, html.locked body { overflow: hidden; overscroll-behavior: none; }
   .upload-row { grid-template-columns: minmax(0, 1fr) 5rem; }
   .upload-row .state { grid-column: 1 / -1; }
 }
+
+/* Inbox: a folder from the ingest folder, offered as a gallery */
+.folder-batch { border: 1px solid rgba(122, 167, 255, .28); border-radius: var(--radius); padding: .8rem;
+  background: linear-gradient(180deg, rgba(122, 167, 255, .06), transparent 60%); }
+.folder-batch .batch-head .badge { color: var(--accent); border-color: rgba(122, 167, 255, .4); }
+.folder-offer { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .2rem 0 .8rem; }
+.folder-offer-label { color: var(--muted); font-size: .9rem; margin-right: .25rem; }
+.folder-offer input { flex: 1 1 14rem; min-width: 0; max-width: 26rem; }
+.folder-peek { display: flex; gap: .4rem; align-items: center; padding: 0; border: 0; background: none; cursor: pointer;
+  overflow: hidden; max-width: 100%; }
+.folder-peek img, .folder-peek-blank { height: 4.5rem; width: auto; border-radius: 6px; flex: none; background: var(--panel-2); }
+.folder-peek-blank { width: 4.5rem; display: block; }
+.folder-peek-more { color: var(--muted); font-size: .9rem; padding: 0 .5rem; flex: none; }
+.folder-peek:hover img { filter: brightness(1.12); }
+@media (max-width: 640px) {
+  .folder-offer-label { flex-basis: 100%; }
+  .folder-offer input { flex-basis: 100%; max-width: none; }
+  .folder-peek img, .folder-peek-blank { height: 3.6rem; }
+}

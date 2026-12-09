@@ -292,11 +292,63 @@ def test_ingest_moves_settled_jpegs_only(services, cfg):
     first = ws.ingest_once()
     assert first['added'] == 0 and first['waiting'] == 2 and first['skipped'] == 1  # seen once: wait one more pass
     second = ws.ingest_once()
-    assert second['added'] == 1 and second['waiting'] == 1 and second['batch'].endswith('Ingest')
+    assert second['added'] == 1 and second['waiting'] == 1 and second['batch'] == ''
+    [batch] = second['folders']  # a folder of photos comes in as its own batch, named after it
+    assert batch.endswith(' card') and ws.batch_folder(batch) == 'card'
     assert not os.path.exists(os.path.join(ing, 'card', 'a.jpg'))
     assert os.path.exists(os.path.join(ing, 'card', 'raw.3FR'))  # non-JPEGs stay put
     assert os.path.exists(os.path.join(ing, 'card', '@eaDir', 'thumb.jpg'))
-    assert os.path.exists(os.path.join(cfg.inbox_dir, second['batch'], 'a.jpg'))
+    assert os.path.exists(os.path.join(cfg.inbox_dir, batch, 'a.jpg'))
+    _old(os.path.join(ing, 'fresh.jpg'))
+    ws.ingest_once()
+    third = ws.ingest_once()
+    assert third['added'] == 1 and third['batch'].endswith('Ingest')  # loose files: the usual Ingest batch
+
+
+def _ingest_folder(services, cfg, folder, files):
+    for rel, data in files.items():
+        p = os.path.join(cfg.ingest_dir, folder, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        open(p, 'wb').write(data)
+        _old(p)
+    services.ws.ingest_once()
+    return services.ws.ingest_once()
+
+
+def test_ingest_folder_becomes_one_batch_offered_as_a_gallery(api, services, cfg):
+    services.settings.update({'inbox.grouping': 'date'})  # folders stay together even when grouping by day
+    r = _ingest_folder(services, cfg, 'Smith Wedding', {'a.jpg': make_sdr_jpeg(120, 80), 'b.jpg': make_sdr_jpeg(90, 80),
+                                                        'Ceremony/c.jpg': make_sdr_jpeg(80, 80)})
+    assert r['added'] == 3 and len(r['folders']) == 1
+    batch = r['folders'][0]
+    # more photos arriving later in the same folder join the same batch
+    r2 = _ingest_folder(services, cfg, 'Smith Wedding', {'d.jpg': make_sdr_jpeg(70, 80)})
+    assert r2['folders'] == [batch]
+    inbox = api.get('/api/inbox')['batches']
+    [b] = [b for b in inbox if b['name'] == batch]
+    assert b['folder'] == 'Smith Wedding' and len(b['photos']) == 4
+    h = {'X-CSRF-Token': csrf(api.c)}
+    assert api.c.post('/api/inbox/folder/gallery', json={'batch': batch, 'title': ''}, headers=h).status_code == 400
+    res = api.c.post('/api/inbox/folder/gallery', json={'batch': batch, 'title': 'Smith Wedding', 'visibility': 'unlisted'},
+                     headers=h).get_json()
+    assert res['gallery'] == 'smith-wedding' and len(res['moved']) == 4
+    assert not os.path.exists(os.path.join(cfg.inbox_dir, batch))  # the batch (and its marker) is gone
+    g = api.get('/api/gallery?rel=smith-wedding')
+    assert g['title'] == 'Smith Wedding' and g['settings']['visibility'] == 'unlisted' and len(g['photos']) == 4
+    # a second folder with the same name gets its own gallery folder
+    r3 = _ingest_folder(services, cfg, 'Smith Wedding', {'e.jpg': make_sdr_jpeg(60, 80)})
+    res = api.c.post('/api/inbox/folder/gallery', json={'batch': r3['folders'][0], 'title': 'Smith Wedding'}, headers=h).get_json()
+    assert res['gallery'] == 'smith-wedding-2'
+
+
+def test_ingest_folder_can_stay_an_ordinary_batch(api, services, cfg):
+    r = _ingest_folder(services, cfg, 'misc', {'a.jpg': make_sdr_jpeg(120, 80)})
+    batch = r['folders'][0]
+    h = {'X-CSRF-Token': csrf(api.c)}
+    assert api.c.post('/api/inbox/folder/dismiss', json={'batch': batch}, headers=h).status_code == 200
+    [b] = [b for b in api.get('/api/inbox')['batches'] if b['name'] == batch]
+    assert b['folder'] == '' and len(b['photos']) == 1  # still in the Inbox, just not offered as a gallery
+    assert api.c.post('/api/inbox/folder/gallery', json={'batch': batch, 'title': 'x'}, headers=h).status_code == 400
 
 
 def test_ingest_copy_mode_leaves_files_and_imports_once(services, cfg):

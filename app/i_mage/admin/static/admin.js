@@ -1112,6 +1112,7 @@ Pages.inbox = () => {
       const sections = data.batches.map((b) => {
         const v = grid.view(b.photos);
         if (!v.length) return null;
+        if (b.folder) return folderSection(b, v, shown);
         shown.push(...v);
         const g = el('div', { class: 'grid' });
         grid.renderInto(g, v);
@@ -1130,6 +1131,58 @@ Pages.inbox = () => {
     selectEverything.title = tagbar.filtering ? 'Selects the photos the filters show' : '';
     grid.prune();
     grid.refreshSelection();
+  }
+
+  // A folder that came in through the ingest folder: offer it as a gallery, or open it to browse its photos.
+  const openFolders = new Set();
+  function folderSection(b, v, shown) {
+    const open = openFolders.has(b.name);
+    if (open) shown.push(...v);
+    const bytes = v.reduce((n, p) => n + p.size, 0);
+    const count = v.length < b.photos.length ? `${v.length} of ${plural(b.photos.length, 'photo')}` : plural(v.length, 'photo');
+    const title = el('input', { value: b.folder.replace(/_+/g, ' ').replace(/\s+/g, ' ').trim(), maxlength: 120,
+      'aria-label': 'Gallery name' });
+    const vis = el('select', { 'aria-label': 'Who can see it' },
+      el('option', { value: 'private' }, 'Private'), el('option', { value: 'unlisted' }, 'Unlisted'), el('option', { value: 'public' }, 'Public'));
+    const create = el('button', { class: 'btn primary small', type: 'submit' }, 'Create gallery');
+    const offer = el('form', { class: 'folder-offer', onsubmit: async (e) => {
+      e.preventDefault();
+      create.disabled = true;
+      try {
+        const r = await api('POST', '/api/inbox/folder/gallery', { batch: b.name, title: title.value, visibility: vis.value });
+        toast(`Gallery “${title.value.trim()}” created with ${plural(r.moved.length, 'photo')}`, 'ok');
+        openFolders.delete(b.name);
+        grid.clear();
+        load();
+      } catch (ex) { fail(ex); create.disabled = false; }
+    } },
+      el('span', { class: 'folder-offer-label', text: 'Make a gallery from this folder' }), title, vis, create,
+      el('button', { class: 'btn ghost small', type: 'button', title: 'Keep the photos in the Inbox as an ordinary group',
+        onclick: async () => {
+          try { await api('POST', '/api/inbox/folder/dismiss', { batch: b.name }); openFolders.add(b.name); load(); } catch (ex) { fail(ex); }
+        } }, 'Not a gallery'));
+    const toggle = el('button', { class: 'btn small', type: 'button', 'aria-expanded': String(open), onclick: () => {
+      if (open) openFolders.delete(b.name); else openFolders.add(b.name);
+      render();
+    } }, open ? 'Hide photos' : 'Show photos');
+    let body = null;
+    if (open) {
+      body = el('div', { class: 'grid' });
+      grid.renderInto(body, v);
+    } else {
+      // a peek: the first few thumbnails, click to open
+      body = el('button', { class: 'folder-peek', type: 'button', 'aria-label': `Show the ${plural(v.length, 'photo')}`,
+        onclick: () => { openFolders.add(b.name); render(); } },
+        ...v.slice(0, 6).map((p) => p.ready ? el('img', { src: previewSrc(p, 400), alt: '', loading: 'lazy', decoding: 'async' }) : el('span', { class: 'folder-peek-blank' })),
+        v.length > 6 ? el('span', { class: 'folder-peek-more', text: `+${v.length - 6}` }) : null);
+    }
+    return el('section', { class: 'batch folder-batch' },
+      el('div', { class: 'batch-head' },
+        el('span', { class: 'badge', text: 'Folder' }), el('h2', { text: b.folder }),
+        el('span', { class: 'muted', text: `${count} · ${fmtBytes(bytes)}` }),
+        open ? el('button', { class: 'btn ghost small', type: 'button', onclick: () => grid.selectAll(v) }, 'Select all') : null,
+        toggle),
+      offer, body);
   }
 
   function renderIngest(ing) {

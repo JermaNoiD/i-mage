@@ -8,7 +8,7 @@
 #     docker compose run --rm i-mage publish        # e.g. daily from cron, so expired shares are removed on time
 #
 # S3 credentials: copy .env.sample to .env next to this file and fill it in (never commit .env).
-# Serving the public site from the bucket: see "Serving the public site" in the README.
+# Serving the public site from the bucket: see docs/hosting.md.
 x-i-mage: &i-mage
   image: ghcr.io/jermanoid/i-mage:latest  # or pin a version, e.g. :0.3.0
   user: "1000:1000"  # a user that owns the library, config and data folders on the host

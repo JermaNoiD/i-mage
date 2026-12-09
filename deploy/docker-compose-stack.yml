@@ -1,12 +1,13 @@
-# I-Mage, RustFS and Traefik in one stack (plain HTTP).
+# I-Mage, RustFS and Traefik in one stack, with HTTPS from Let's Encrypt.
 #
-#   traefik       serves the public site on port 80 at PHOTOS_HOST, straight from the bucket.
+#   traefik       serves the public site at https://PHOTOS_HOST, straight from the bucket. Port 80 only
+#                 redirects to HTTPS and answers Let's Encrypt; both ports must be reachable from the internet.
 #   rustfs        the S3 bucket. Its API is only reachable inside this stack; the console is on port 9001.
 #   i-mage-admin  the web admin on http://<server>:8090. Keep it on your own network.
 #   i-mage        run-and-exit jobs: `docker compose -f docker-compose-stack.yml run --rm i-mage <command>`
 #
 # Setup:
-#   1. cp .env.sample .env, then fill in S3_KEY, S3_SECRET and PHOTOS_HOST (a name that points at this server)
+#   1. cp .env.sample .env, then fill in S3_KEY, S3_SECRET and PHOTOS_HOST (a public name for this server)
 #   2. mkdir -p library ingest archive config
 #   3. docker compose -f docker-compose-stack.yml up -d
 #   4. docker compose -f docker-compose-stack.yml run --rm i-mage setup-bucket
@@ -18,7 +19,7 @@ x-i-mage: &i-mage
   environment: &env
     S3_ENDPOINT: http://rustfs:9000
     S3_BUCKET: photos
-    S3_PUBLIC_URL: http://${PHOTOS_HOST:?set PHOTOS_HOST in .env}
+    S3_PUBLIC_URL: https://${PHOTOS_HOST:?set PHOTOS_HOST in .env}
   depends_on: [rustfs]
 
 services:
@@ -29,10 +30,18 @@ services:
       - --providers.docker=true
       - --providers.docker.exposedbydefault=false
       - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      - --entrypoints.websecure.address=:443
+      - --certificatesresolvers.le.acme.httpchallenge.entrypoint=web
+      - --certificatesresolvers.le.acme.storage=/letsencrypt/acme.json
+      - --certificatesresolvers.le.acme.email=${ACME_EMAIL:-}
     ports:
       - "80:80"
+      - "443:443"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      - letsencrypt:/letsencrypt
 
   rustfs:
     image: rustfs/rustfs:latest
@@ -53,11 +62,13 @@ services:
       # See traefik-photos-file.yml for what each part is for.
       - traefik.enable=true
       - traefik.http.routers.photos.rule=Host(`${PHOTOS_HOST}`) && (Method(`GET`) || Method(`HEAD`))
-      - traefik.http.routers.photos.entrypoints=web
+      - traefik.http.routers.photos.entrypoints=websecure
+      - traefik.http.routers.photos.tls.certresolver=le
       - traefik.http.routers.photos.service=photos
       - traefik.http.routers.photos.middlewares=photos-headers,photos-request,photos-errors,photos-dir,photos-index,photos-bucket
       - traefik.http.routers.photos-other.rule=Host(`${PHOTOS_HOST}`) && !(Method(`GET`) || Method(`HEAD`))
-      - traefik.http.routers.photos-other.entrypoints=web
+      - traefik.http.routers.photos-other.entrypoints=websecure
+      - traefik.http.routers.photos-other.tls.certresolver=le
       - traefik.http.routers.photos-other.service=noop@internal
       - traefik.http.services.photos.loadbalancer.server.port=9000
       - traefik.http.services.photos.loadbalancer.passhostheader=false
@@ -72,6 +83,7 @@ services:
       - traefik.http.middlewares.photos-errors.errors.query=/photos/404.html
       - "traefik.http.middlewares.photos-headers.headers.contentsecuritypolicy=default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
       - traefik.http.middlewares.photos-headers.headers.contenttypenosniff=true
+      - traefik.http.middlewares.photos-headers.headers.stsseconds=31536000
       - traefik.http.middlewares.photos-headers.headers.referrerpolicy=strict-origin-when-cross-origin
       - traefik.http.middlewares.photos-headers.headers.permissionspolicy=camera=(), microphone=(), geolocation=()
       - traefik.http.middlewares.photos-headers.headers.customresponseheaders.x-amz-request-id=
@@ -114,3 +126,4 @@ services:
 volumes:
   rustfs-data:
   i-mage-data:
+  letsencrypt:

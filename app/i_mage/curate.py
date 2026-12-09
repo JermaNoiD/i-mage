@@ -3,6 +3,8 @@
   <INBOX_DIR>/                 default <library>/_inbox (the library scan skips folders starting with _)
     2026-12-04 14.32 Upload/   one folder per import (or per capture day, see inbox.grouping)
     .incoming/                 files being received; moved into a batch once complete
+    2026-12-04 14.32 Smith/    a folder dropped in the ingest folder: one batch, named after it, with a
+      .i-mage-folder           marker holding the folder's name (the Inbox offers it as a new gallery)
   <TRASH_DIR>/                 default <library>/_trash: deleted photos until the trash is emptied
     2026-12-04/<where it was>/<file>
 
@@ -27,6 +29,8 @@ import yaml
 from .library import GALLERY_FILE, SKIP_DIRS, GallerySettings, Library, LibraryError, slugify
 from .formats import LABELS, PHOTO_EXTENSIONS as _EXTS, check as check_format, is_photo_name
 from .renditions import exif_summary_file
+
+FOLDER_MARK = '.i-mage-folder'  # in a batch made from an ingest folder: that folder's name
 
 log = logging.getLogger('i_mage.curate')
 
@@ -172,12 +176,13 @@ class Workspace:
                 continue
             photos = self._photos_in(full)
             if photos:
-                out.append({'name': name, 'photos': photos, 'mtime': os.path.getmtime(full)})
+                out.append({'name': name, 'photos': photos, 'mtime': os.path.getmtime(full),
+                            'folder': self.batch_folder(name)})
             elif time.time() - os.path.getmtime(full) > 3600:
                 self._prune_batch(full)  # an upload that never sent anything
         loose = self._photos_in(root)  # files someone put straight into the inbox folder
         if loose:
-            out.append({'name': '', 'photos': loose, 'mtime': max(p['mtime'] for p in loose)})
+            out.append({'name': '', 'photos': loose, 'mtime': max(p['mtime'] for p in loose), 'folder': ''})
         return sorted(out, key=lambda b: (b['name'] if self.settings.get('inbox.grouping') == 'date' else b['mtime']),
                       reverse=True)
 
@@ -189,13 +194,42 @@ class Workspace:
             os.makedirs(os.path.join(self.roots['inbox'], name))
         return name
 
+    def batch_folder(self, batch: str) -> str:
+        """The ingest folder a batch came from ('' for uploads and loose files)."""
+        if not batch:
+            return ''
+        try:
+            with open(os.path.join(self._batch_dir(batch), FOLDER_MARK), encoding='utf-8') as f:
+                return f.read().strip()[:200]
+        except OSError:
+            return ''
+
+    def forget_folder(self, batch: str) -> None:
+        """'Not a gallery': the batch stays in the Inbox as an ordinary batch."""
+        try:
+            os.remove(os.path.join(self._batch_dir(batch), FOLDER_MARK))
+        except FileNotFoundError:
+            pass
+
+    def _folder_batch(self, folder: str) -> str:
+        """The batch for an ingest folder: the one it is already arriving in, else a new one."""
+        root = self.roots['inbox']
+        if os.path.isdir(root):
+            for name in sorted(os.listdir(root), reverse=True):
+                if not name.startswith('.') and os.path.isdir(os.path.join(root, name)) and self.batch_folder(name) == folder:
+                    return name
+        batch = self.new_batch(folder)
+        with open(os.path.join(self._batch_dir(batch), FOLDER_MARK), 'w', encoding='utf-8') as f:
+            f.write(folder)
+        return batch
+
     def _batch_dir(self, batch: str) -> str:
         if batch == '':
             return self.roots['inbox']
         return os.path.join(self.roots['inbox'], safe_segment(batch))
 
     def receive(self, stream, filename: str, batch: str | None = None, limit: int | None = None,
-                label: str = 'Upload') -> Received:
+                label: str = 'Upload', keep_batch: bool = False) -> Received:
         """Store one incoming photo (from a stream) in the Inbox. Hashes while writing, checks the format,
         skips it if the same photo is already in the library or Inbox (when inbox.duplicates = skip)."""
         name = safe_filename(filename)
@@ -231,7 +265,7 @@ class Workspace:
                     where = self._describe(existing)
                     return Received('duplicate', name, batch or '', key, where)
             with self.lock:
-                if self.settings.get('inbox.grouping') == 'date':
+                if self.settings.get('inbox.grouping') == 'date' and not keep_batch:
                     batch = _taken_day(tmp)
                 elif batch is None:
                     batch = self.new_batch(label)
@@ -268,7 +302,10 @@ class Workspace:
         mode = self.settings.get('ingest.mode')
         done = self._ingested() if mode == 'copy' else {}
         batch = None
+        folders: dict = {}  # top-level folder in INGEST_DIR -> its batch
         for dirpath, dirnames, filenames in os.walk(root):
+            top = os.path.relpath(dirpath, root).replace(os.sep, '/').split('/')[0]
+            top = '' if top == '.' else top
             dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and not d.startswith('.'))
             for fname in sorted(filenames):
                 if fname.startswith('.'):
@@ -291,10 +328,16 @@ class Workspace:
                     result['waiting'] += 1
                     continue
                 try:
-                    if batch is None and self.settings.get('inbox.grouping') != 'date':
-                        batch = self.new_batch('Ingest')
-                    with open(full, 'rb') as f:
-                        r = self.receive(f, fname, batch, label='Ingest')
+                    if top:  # a folder of photos: its own batch, whatever the grouping
+                        if top not in folders:
+                            folders[top] = self._folder_batch(top)
+                        with open(full, 'rb') as f:
+                            r = self.receive(f, fname, folders[top], label=top, keep_batch=True)
+                    else:
+                        if batch is None and self.settings.get('inbox.grouping') != 'date':
+                            batch = self.new_batch('Ingest')
+                        with open(full, 'rb') as f:
+                            r = self.receive(f, fname, batch, label='Ingest')
                 except (OSError, CurateError) as e:
                     result['failed'] += 1
                     log.warning('Ingest: %s: %s', full, e)
@@ -312,7 +355,10 @@ class Workspace:
         if batch and not os.listdir(self._batch_dir(batch)):
             os.rmdir(self._batch_dir(batch))  # everything was a duplicate
             batch = None
+        for b in folders.values():
+            self._prune_batch(self._batch_dir(b))  # only duplicates came from that folder
         result['batch'] = batch or ''
+        result['folders'] = sorted(b for b in set(folders.values()) if os.path.isdir(self._batch_dir(b)))
         return result
 
     def _ingested_path(self) -> str:
@@ -534,7 +580,7 @@ class Workspace:
         inbox = os.path.realpath(self.roots['inbox'])
         if os.path.dirname(os.path.realpath(folder)) == inbox:
             try:
-                if not [n for n in os.listdir(folder) if n != '.DS_Store']:
+                if not [n for n in os.listdir(folder) if n not in ('.DS_Store', FOLDER_MARK)]:
                     shutil.rmtree(folder)
             except OSError:
                 pass

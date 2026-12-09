@@ -98,7 +98,7 @@ def inbox():
     s = svc()
     batches = []
     for b in s.ws.batches():
-        batches.append({'name': b['name'], 'mtime': b['mtime'],
+        batches.append({'name': b['name'], 'mtime': b['mtime'], 'folder': b.get('folder', ''),
                         'photos': [_photo('inbox', p['path'], p['name'], p['size']) for p in b['photos']]})
     return jsonify(batches=batches, ingest=s.ingester.status(), trash=s.ws.trash_summary(),
                    grouping=s.settings.get('inbox.grouping'), max_upload_mb=s.cfg.max_upload_mb,
@@ -113,6 +113,42 @@ def new_batch():
     if s.settings.get('inbox.grouping') == 'date':
         return jsonify(batch=None)  # each photo goes to the folder of the day it was taken
     return jsonify(batch=s.ws.new_batch(str(data.get('label') or 'Upload')))
+
+
+@bp.post('/inbox/folder/gallery')
+def folder_to_gallery():
+    """A folder that came in through the ingest folder becomes a gallery: create it, move every photo."""
+    data = body()
+    s = svc()
+    batch = str(data.get('batch') or '')
+    if not batch or not s.ws.batch_folder(batch):
+        raise ApiError('That Inbox group did not come from a folder.')
+    title = str(data.get('title') or '').strip()
+    if not title:
+        raise ApiError('Give the new gallery a name.')
+    visibility = data.get('visibility', 'private')
+    if visibility not in VISIBILITIES:
+        raise ApiError('visibility must be public, unlisted or private')
+    batch_dir = s.ws._batch_dir(batch)
+    refs = [('inbox', s.ws.rel('inbox', p['path'])) for p in s.ws._photos_in(batch_dir)]
+    if not refs:
+        raise ApiError('That folder has no photos left in the Inbox.')
+    rel = s.ws.create_gallery(_free_rel(slugify(title) or 'gallery'), title, visibility)
+    moved = s.ws.move_to_gallery(refs, rel)
+    s.ws._prune_batch(batch_dir)
+    s.state.touch()
+    return jsonify(gallery=rel, moved=moved['moved'], duplicates=moved['duplicates'])
+
+
+@bp.post('/inbox/folder/dismiss')
+def folder_dismiss():
+    data = body()
+    s = svc()
+    batch = str(data.get('batch') or '')
+    if not batch:
+        raise ApiError('which Inbox group?')
+    s.ws.forget_folder(batch)
+    return jsonify(ok=True)
 
 
 @bp.put('/upload')
