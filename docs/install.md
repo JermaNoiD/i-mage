@@ -4,16 +4,11 @@ The image is **`ghcr.io/jermanoid/i-mage`**, for amd64 and arm64. Tags: `latest`
 `0.6.2`) and each git commit. One image does everything: `admin` runs the web admin, and any other command
 (`publish`, `share`, `setup-bucket` …) runs once and exits.
 
-What every install needs:
+Every install needs:
 
-- **An S3 bucket** and an access key for it. See [bucket permissions](hosting.md#bucket-permissions) for
-  exactly what the key needs.
-- **Folders**: the photo library (read-write: the admin moves photos and writes `gallery.yaml`), a config
-  folder (read-write: Settings → Site writes `site.yaml`, logos and fonts) and a data folder on a local
-  disk (renditions, the built site, accounts and share keys). Optional: an ingest folder to watch and an
-  archive folder for expired galleries.
-- **A user that can write to them.** The container runs as uid 1000 unless you set another `user:`.
-- **Something serving the bucket to visitors**: see [Serving the public site](hosting.md).
+- **Your own server** with Docker, on your network, for the admin and your photo library.
+- **An S3 bucket** and an access key for it ([permissions](hosting.md#bucket-permissions)), with a web
+  server or reverse proxy in front of it for visitors ([Serving the public site](hosting.md)).
 
 ## With your own S3 server
 

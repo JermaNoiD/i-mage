@@ -81,7 +81,7 @@ docker logs i-mage-admin                                  # the first-time setup
 ```
 
 `.env` holds `S3_KEY` and `S3_SECRET` (see [`deploy/.env.sample`](deploy/.env.sample)). The container runs
-as uid 1000 unless you set another user; it must be able to write to the library, config and data folders.
+as uid 1000 unless you set another user.
 
 ### Then
 
