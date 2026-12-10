@@ -79,7 +79,8 @@ preview apps only follow full addresses.
 ## The viewer
 
 Arrow keys, swipe or the side buttons move between photos. Click, double-tap, scroll, pinch or press `1`
-to zoom; `0` fits the photo again. `i` shows details and `Esc` closes. Each photo has its own address
+to zoom; `0` fits the photo again. Once zoomed in, drag (one finger on a phone) to look around. `i` shows
+details and `Esc` closes. Each photo has its own address
 (`/portfolio/#scotland-0213`).
 
 ## Why tiles

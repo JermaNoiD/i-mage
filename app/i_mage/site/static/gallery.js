@@ -265,36 +265,28 @@
     }
 
     /* ----- input ----- */
-    var pointers = {}, gesture = null, lastTap = 0, lastTapX = 0, lastTapY = 0, lastClick = 0;
+    // Mouse and pen use pointer events. Touch uses touch events: their list of fingers (e.touches) is what is
+    // really on the screen, so a finger whose "up" never arrived can't linger and turn the next one-finger
+    // drag into a pinch (which is what made swiping zoom on iPhones).
+    var pointers = {}, gesture = null, lastTap = 0, lastTapX = 0, lastTapY = 0, lastClick = 0, touching = false;
     function pts() { return Object.keys(pointers).map(function (k) { return pointers[k]; }); }
-    stage.addEventListener('pointerdown', function (e) {
-      if (e.button !== 0) return;
-      stage.setPointerCapture(e.pointerId);
-      pointers[e.pointerId] = { x: e.clientX, y: e.clientY };
-      var list = pts();
-      if (list.length === 1) {
-        gesture = { type: 'pan', sx: e.clientX, sy: e.clientY, x0: x, y0: y, moved: false };
-      } else if (list.length === 2) {
-        var a = list[0], b = list[1];
-        gesture = { type: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, s0: s, moved: true,
-                    mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, x0: x, y0: y };
-      }
-    });
-    stage.addEventListener('pointermove', function (e) {
-      if (!pointers[e.pointerId] || !gesture) return;
-      pointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+    function startPan(cx, cy, moved) { gesture = { type: 'pan', sx: cx, sy: cy, x0: x, y0: y, moved: !!moved }; }
+    function startPinch(a, b) {
+      gesture = { type: 'pinch', d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, s0: s, moved: true,
+                  mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, x0: x, y0: y };
+    }
+    function moveGesture(list) {
       var rect = stage.getBoundingClientRect();
       if (gesture.type === 'pan') {
-        var dx = e.clientX - gesture.sx, dy = e.clientY - gesture.sy;
+        var dx = list[0].x - gesture.sx, dy = list[0].y - gesture.sy;
         if (Math.abs(dx) + Math.abs(dy) > 6) gesture.moved = true;
-        if (s > 1.001 && gesture.moved) {
+        if (s > 1.001 && gesture.moved) {  // zoomed in: drag in any direction pans
           root.classList.add('dragging');
           x = gesture.x0 + dx; y = gesture.y0 + dy; apply();
         } else if (gesture.moved && s <= 1.001) {
           layer.style.transform = 'translate3d(' + (x + dx) + 'px,' + y + 'px,0)';  // swipe preview
         }
-      } else if (gesture.type === 'pinch') {
-        var list = pts(); if (list.length < 2) return;
+      } else if (gesture.type === 'pinch' && list.length >= 2) {
         var a = list[0], b = list[1];
         var d = Math.hypot(a.x - b.x, a.y - b.y);
         var mx = (a.x + b.x) / 2 - rect.left, my = (a.y + b.y) / 2 - rect.top;
@@ -302,46 +294,82 @@
         var ux = (gesture.mx - rect.left - gesture.x0) / gesture.s0, uy = (gesture.my - rect.top - gesture.y0) / gesture.s0;
         s = ns; x = mx - ux * ns; y = my - uy * ns; apply(); showZoom();
       }
+    }
+    // The last finger or button is up: a swipe, a pan that ends, a tap or a click.
+    function finish(g, cx, cy, kind, cancelled) {
+      root.classList.remove('dragging');
+      if (!g || g.type !== 'pan') return;
+      var rect = stage.getBoundingClientRect();
+      var dx = cx - g.sx, dy = cy - g.sy;
+      if (s <= 1.001 && g.moved) {
+        if (!cancelled && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) step(dx < 0 ? 1 : -1);
+        else if (!cancelled && dy > 110 && Math.abs(dy) > Math.abs(dx) && kind !== 'mouse') close(false);
+        else apply();
+        return;
+      }
+      if (g.moved || cancelled) return;
+      var now = performance.now(), px = cx - rect.left, py = cy - rect.top;
+      if (kind === 'mouse') {
+        // Mouse: one click zooms in at that point (the cursor says so), the next zooms back out. A double
+        // click counts once, so it never zooms in and straight back out.
+        if (now - lastClick > 350) toggleZoom(px, py);
+        lastClick = now;
+      } else if (now - lastTap < 320 && Math.abs(px - lastTapX) < 30 && Math.abs(py - lastTapY) < 30) {
+        lastTap = 0; toggleZoom(px, py);  // double tap
+      } else {
+        lastTap = now; lastTapX = px; lastTapY = py;
+        // single tap: show/hide the controls
+        setTimeout(function () { if (lastTap === now) root.classList.toggle('chrome-off'); }, 330);
+      }
+    }
+
+    stage.addEventListener('pointerdown', function (e) {
+      if (e.pointerType === 'touch' || e.button !== 0) return;
+      stage.setPointerCapture(e.pointerId);
+      pointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+      var list = pts();
+      if (list.length === 1) startPan(e.clientX, e.clientY);
+      else if (list.length === 2) startPinch(list[0], list[1]);
+    });
+    stage.addEventListener('pointermove', function (e) {
+      if (!pointers[e.pointerId] || !gesture) return;
+      pointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+      moveGesture(gesture.type === 'pan' ? [pointers[e.pointerId]] : pts());
     });
     function end(e) {
       if (!pointers[e.pointerId]) return;
       delete pointers[e.pointerId];
-      root.classList.remove('dragging');
-      if (!gesture) return;
-      var g = gesture, rect = stage.getBoundingClientRect();
-      if (pts().length === 1 && g.type === 'pinch') {  // one finger left: continue as a pan
-        var q = pts()[0];
-        gesture = { type: 'pan', sx: q.x, sy: q.y, x0: x, y0: y, moved: true };
-        return;
-      }
-      if (pts().length) return;
+      var left = pts();
+      if (left.length === 1 && gesture && gesture.type === 'pinch') { startPan(left[0].x, left[0].y, true); return; }
+      if (left.length) return;
+      var g = gesture;
       gesture = null;
-      if (g.type !== 'pan') return;
-      var dx = e.clientX - g.sx, dy = e.clientY - g.sy;
-      if (s <= 1.001 && g.moved) {
-        if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) step(dx < 0 ? 1 : -1);
-        else if (dy > 110 && Math.abs(dy) > Math.abs(dx) && e.pointerType !== 'mouse') close(false);
-        else apply();
-        return;
-      }
-      if (!g.moved && e.type === 'pointerup') {
-        var now = performance.now(), px = e.clientX - rect.left, py = e.clientY - rect.top;
-        if (e.pointerType === 'mouse') {
-          // Mouse: one click zooms in at that point (the cursor says so), the next zooms back out. A double
-          // click counts once, so it never zooms in and straight back out.
-          if (now - lastClick > 350) toggleZoom(px, py);
-          lastClick = now;
-        } else if (now - lastTap < 320 && Math.abs(px - lastTapX) < 30 && Math.abs(py - lastTapY) < 30) {
-          lastTap = 0; toggleZoom(px, py);
-        } else {
-          lastTap = now; lastTapX = px; lastTapY = py;
-          // single tap on touch: show/hide the controls
-          setTimeout(function () { if (lastTap === now) root.classList.toggle('chrome-off'); }, 330);
-        }
-      }
+      finish(g, e.clientX, e.clientY, e.pointerType, e.type !== 'pointerup');
     }
     stage.addEventListener('pointerup', end);
     stage.addEventListener('pointercancel', end);
+
+    function fingers(list) { return Array.prototype.map.call(list, function (t) { return { x: t.clientX, y: t.clientY }; }); }
+    function touchChange(e) {
+      var list = fingers(e.touches);
+      touching = list.length > 0;
+      if (list.length >= 2) startPinch(list[0], list[1]);
+      else if (list.length === 1) {
+        if (e.type === 'touchstart') startPan(list[0].x, list[0].y);
+        else startPan(list[0].x, list[0].y, true);  // a pinch went down to one finger: carry on panning
+      } else {
+        var g = gesture, t = e.changedTouches[0];
+        gesture = null;
+        finish(g, t.clientX, t.clientY, 'touch', e.type === 'touchcancel');
+      }
+    }
+    stage.addEventListener('touchstart', function (e) { e.preventDefault(); touchChange(e); }, { passive: false });
+    stage.addEventListener('touchmove', function (e) {
+      e.preventDefault();
+      if (gesture) moveGesture(fingers(e.touches));
+    }, { passive: false });
+    stage.addEventListener('touchend', function (e) { e.preventDefault(); touchChange(e); }, { passive: false });
+    stage.addEventListener('touchcancel', touchChange);
     stage.addEventListener('wheel', function (e) {
       e.preventDefault();
       var rect = stage.getBoundingClientRect();
@@ -350,9 +378,11 @@
       zoomTo(s * Math.exp(-delta * k), e.clientX - rect.left, e.clientY - rect.top);
     }, { passive: false });
     var gs0 = 1;  // Safari trackpad pinch
+    // iOS also sends these for a two-finger pinch on the screen: the touch code above has that, so skip them.
     stage.addEventListener('gesturestart', function (e) { e.preventDefault(); gs0 = s; });
     stage.addEventListener('gesturechange', function (e) {
       e.preventDefault();
+      if (touching) return;
       var rect = stage.getBoundingClientRect();
       zoomTo(gs0 * e.scale, e.clientX - rect.left, e.clientY - rect.top);
     });
@@ -360,7 +390,6 @@
     root.querySelector('.v-close').addEventListener('click', function () { close(false); });
     root.querySelector('.v-prev').addEventListener('click', function () { step(-1); });
     root.querySelector('.v-next').addEventListener('click', function () { step(1); });
-    root.querySelector('.v-zoom').addEventListener('click', function () { toggleZoom(); });
     root.querySelector('.v-info').addEventListener('click', togglePanel);
     if (dlBtn) dlBtn.addEventListener('click', download);
     document.addEventListener('keydown', function (e) {
