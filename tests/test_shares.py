@@ -242,3 +242,32 @@ def test_every_published_file_has_an_extension(env, capsys):
     assert len(keys) > 50
     bad = [k for k in keys if '.' not in k.rsplit('/', 1)[-1]]
     assert bad == []
+
+
+def test_republishing_an_unchanged_share_uploads_nothing(env, capsys, monkeypatch):
+    """Encryption is deterministic per object (synthetic IV): the same content gives the same bytes, so a
+    publish with nothing new re-sends nothing (it used to re-send every share's index each time)."""
+    fake = FakeS3()
+    import i_mage.cli as cli
+    from i_mage.publish import S3Target
+    monkeypatch.setattr(cli, '_s3', lambda cfg: S3Target('', '', 'photos', '', '', prefix='site', client=fake))
+    for k, v in {'S3_ENDPOINT': 'http://rustfs:9000', 'S3_BUCKET': 'photos', 'S3_KEY': 'k', 'S3_SECRET': 's'}.items():
+        monkeypatch.setenv(k, v)
+    share_id, link = create(env, capsys)
+    assert main(['publish', '--workers', '1']) == 0
+    capsys.readouterr()
+    assert main(['publish', '--workers', '1']) == 0
+    out = capsys.readouterr().out
+    assert 'Published in' in out and ': 0 uploaded, 0 deleted' in out
+    meta = json.loads(fake.objects[f'site/shares/{share_id}/meta.json']['Body'])
+    keys = sc.ShareKeys(sc.unwrap(meta, share_id, sc.unb64u(link.split('#k=')[1])))
+    assert json.loads(keys.decrypt('index', fake.objects[f'site/shares/{share_id}/index.bin']['Body']))['photos']
+
+
+def test_deterministic_encryption_never_reuses_a_nonce():
+    keys = sc.ShareKeys(b'k' * 32)
+    a = keys.encrypt('index', b'same')
+    assert keys.encrypt('index', b'same') == a  # same name, same content: same bytes
+    assert keys.encrypt('index', b'other')[:12] != a[:12]  # new content: new IV
+    assert keys.encrypt('w/x/1', b'same')[:12] != a[:12]  # same content elsewhere: new IV
+    assert keys.decrypt('index', a) == b'same'

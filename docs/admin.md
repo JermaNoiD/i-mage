@@ -71,9 +71,13 @@ revoke it. Changes are uploaded right away. See [Client shares](shares.md).
 
 ## Publish
 
-One button renders new photos and uploads the site and the shares, with progress and a log. It uploads
-only what changed and deletes what is no longer on the site. A dot on **Publish** means there are changes
-that aren't live yet. **History** lists earlier jobs.
+One button renders new photos and uploads the site and the shares. It uploads only what changed and
+deletes what is no longer on the site. A dot on **Publish** means there are changes that aren't live yet.
+
+While it runs, a map shows one block per photo or page, grouped by gallery and share: blue for new,
+amber for updated, red for removed. Blocks fill in as they are uploaded, and removed ones shrink away once
+deleted; hover a block for the photo's name. **Check changes** draws the same map without changing
+anything. **History** lists earlier jobs with what each one changed. The full log is under **Log**.
 
 Run `publish` on a schedule as well (for example daily from cron, see [Command line](cli.md)), so expired
 shares are removed from the bucket on time.

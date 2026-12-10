@@ -1717,6 +1717,15 @@ Pages.publish = () => {
   if (!histCount.value) histCount.value = '10';
   histCount.addEventListener('change', () => { localStorage.setItem('i-mage.history', histCount.value); load(); });
 
+  // History line: what a publish changed (counted in photos and pages, not files), else the job's own summary.
+  function jobLine(j) {
+    if (j.state === 'done' && j.changes) {
+      const t = changeText(j.changes);
+      return j.kind === 'check' ? (t === 'no changes' ? 'Everything is published' : `Would publish: ${t}`) : (t === 'no changes' ? 'Nothing needed uploading' : t);
+    }
+    return j.summary || j.phase;
+  }
+
   async function load() {
     let r;
     try { r = await api('GET', '/api/jobs'); } catch (e) { fail(e); return; }
@@ -1744,33 +1753,145 @@ Pages.publish = () => {
     $('[data-history-note]').textContent = all.length > jobs.length ? `${jobs.length} of ${all.length}` : '';
     fill(hist, ...(jobs.length ? jobs.map((j) => el('div', { class: 'job', onclick: () => { watching = j.id; showJob(); } },
       el('span', { class: 'badge ' + j.state, text: j.state }),
-      el('span', {}, el('strong', { text: j.title }), ' ', el('span', { class: 'summary', text: j.summary || j.phase })),
+      el('span', {}, el('strong', { text: j.title }), ' ', el('span', { class: 'summary', text: jobLine(j) })),
       el('span', { class: 'muted', text: fmtAgo(j.finished || j.started || j.created) }))) : [el('p', { class: 'muted', text: 'No jobs yet.' })]));
     showJob();
   }
 
+  // The current job's card is built once per job and updated in place, so blocks animate instead of redrawing.
+  let view = null;
+
   async function showJob() {
     clearTimeout(timer);
     const box = $('[data-current]');
-    if (!watching) { box.hidden = true; return; }
+    if (!watching) { box.hidden = true; view = null; return; }
     let job;
     try { job = (await api('GET', `/api/jobs/${watching}?log=300`)).job; } catch (e) { box.hidden = true; return; }
     box.hidden = false;
+    if (!view || view.id !== job.id) {
+      // Publishing right after a check: keep the check's map on screen and let the publish take it over,
+      // so the same blocks start filling instead of the map vanishing and being drawn again.
+      const carry = view && view.kind === 'check' && view.state === 'done' && job.kind === 'publish' ? view : null;
+      view = { id: job.id, head: el('div', { class: 'row' }), status: el('div', { class: 'muted' }), bar: el('div', { class: 'bar big' }),
+        maps: carry ? carry.maps : el('div', { class: 'cmaps' }), log: el('pre', { class: 'log' }),
+        rendered: carry ? carry.rendered.map((r) => ({ ...r, carried: true })) : [] };
+      view.logBox = el('details', { class: 'job-log' }, el('summary', { text: 'Log' }), view.log);
+      const key = (cls, text) => el('span', {}, el('i', { class: 'blk ' + cls }), text);
+      view.legend = el('div', { class: 'cmap-legend muted' }, key('n', 'new'), key('u', 'updated'), key('d', 'removed'),
+        key('s', 'unchanged'), el('span', { text: 'One block per photo or page.' }));
+      fill(box, view.head, view.status, view.bar, view.legend, view.maps, view.logBox);
+    }
+    view.kind = job.kind;
+    view.state = job.state;
     const active = job.state === 'running' || job.state === 'queued';
     const pct = job.total ? Math.round(100 * job.done / job.total) : (job.state === 'done' ? 100 : 0);
-    const log = el('pre', { class: 'log', text: (job.log || []).join('\n') || '(no output yet)' });
-    fill(box, 
-      el('div', { class: 'row' }, el('h2', { text: job.title }), el('span', { class: 'badge ' + job.state, text: job.state }),
-        active ? el('button', { class: 'btn small danger push-right', type: 'button', onclick: async () => {
-          try { await api('POST', `/api/jobs/${job.id}/cancel`, {}); load(); } catch (e) { fail(e); }
-        } }, 'Cancel') : null),
-      el('div', { class: 'muted', text: active ? `${job.phase}${job.total ? ` · ${job.done} of ${job.total}` : ''}` : (job.summary || job.phase) }),
-      active ? el('div', { class: 'bar big' }, progressFill(pct)) : null,
-      log);
-    log.scrollTop = log.scrollHeight;
-    if (active) timer = setTimeout(showJob, 1000);
+    fill(view.head, el('h2', { text: job.title }), el('span', { class: 'badge ' + job.state, text: job.state }),
+      active ? el('button', { class: 'btn small danger push-right', type: 'button', onclick: async () => {
+        try { await api('POST', `/api/jobs/${job.id}/cancel`, {}); load(); } catch (e) { fail(e); }
+      } }, 'Cancel') : null);
+    view.status.textContent = active ? `${job.phase}${job.total ? ` · ${job.done} of ${job.total}` : ''}` : (job.summary || job.phase);
+    view.bar.hidden = !active;
+    fill(view.bar, progressFill(pct));
+    const maps = job.maps || [];
+    maps.forEach((m, i) => {
+      const old = view.rendered[i];
+      if (old && !old.carried) return;
+      if (old && old.sig === mapSig(m)) { view.rendered[i] = adoptMap(old, m); return; }  // same plan: same blocks
+      const r = changeMap(m, job.kind === 'check');
+      if (old) old.node.replaceWith(r.node); else view.maps.append(r.node);
+      view.rendered[i] = r;
+    });
+    if (!active) {  // the check's sections this publish never replaced (it failed early) aren't its own
+      view.rendered.filter((r) => r.carried).forEach((r) => r.node.remove());
+      view.rendered = view.rendered.filter((r) => !r.carried);
+    }
+    maps.forEach((m, i) => advanceMap(view.rendered[i], m, job, i === maps.length - 1));
+    view.legend.hidden = !view.rendered.length;
+    // No map (an older job, a failure before planning): the log is the story, so open it.
+    if (!maps.length && !active && !view.opened) { view.logBox.open = true; view.opened = true; }
+    const atEnd = view.log.scrollTop + view.log.clientHeight >= view.log.scrollHeight - 4;
+    view.log.textContent = (job.log || []).join('\n') || '(no output yet)';
+    if (atEnd) view.log.scrollTop = view.log.scrollHeight;
+    if (active) timer = setTimeout(showJob, 500);
     else if (box.dataset.last === 'active') { box.dataset.last = ''; load(); }
     if (active) box.dataset.last = 'active';
+  }
+
+  // ----- the change map: one block per photo or page, grouped by gallery or share -----------------------
+  // new = outlined blue, filled once uploaded; updated = outlined amber, filled once uploaded;
+  // removed = red, shrinks away once deleted; unchanged = faint. The blocks being sent right now pulse.
+  const MAP_NAMES = { site: 'Public site', shares: 'Client shares' };
+
+  function changeText(c, unchanged) {
+    const parts = [];
+    if (c.n) parts.push(`${c.n} new`);
+    if (c.u) parts.push(`${c.u} updated`);
+    if (c.d) parts.push(`${c.d} removed`);
+    if (unchanged !== undefined) parts.push(`${unchanged} unchanged`);
+    return parts.join(' · ') || 'no changes';
+  }
+
+  // What a map would draw, ignoring progress: a publish whose plan matches the check can reuse its blocks.
+  function mapSig(m) {
+    return JSON.stringify([m.t, m.groups.map((g) => [g.g, g.n, g.u, g.d, g.s, g.more, g.items.map((it) => [it[0], it[1], it[2], it[3]])])]);
+  }
+
+  function adoptMap(r, m) {
+    r.node.classList.remove('dry');
+    const sum = r.node.querySelector('.cmap-sum');
+    if (sum) sum.textContent = sum.textContent.replace(/^would be: /, '');
+    for (const b of r.blocks) b.node.title = b.node.title.replace(': would be ', ': ');
+    return { node: r.node, blocks: r.blocks, sig: r.sig };
+  }
+
+  function changeMap(m, dry) {
+    const total = { n: 0, u: 0, d: 0, s: 0 };
+    m.groups.forEach((g) => { for (const k in total) total[k] += g[k]; });
+    const changed = m.groups.filter((g) => g.n + g.u + g.d);
+    const same = m.groups.filter((g) => !(g.n + g.u + g.d));
+    const blocks = [];
+    const budget = Math.max(40, Math.floor(2400 / Math.max(1, m.groups.length)));  // a huge first publish stays light
+
+    function group(g) {
+      const strip = el('div', { class: 'blocks' });
+      let drawn = 0;
+      for (const [label, st, e, del] of g.items) {
+        if (drawn++ >= budget) break;
+        const b = el('i', { class: 'blk ' + st, title: `${label}: ${dry ? 'would be ' : ''}${({ n: 'new', u: 'updated', d: 'removed' })[st]}` });
+        blocks.push({ node: b, e, del: !!del, st });
+        strip.append(b);
+      }
+      const hidden = g.more + Math.max(0, g.items.length - budget);
+      if (hidden) strip.append(el('span', { class: 'blk-more', text: `+${hidden}` }));
+      for (let i = 0; i < Math.min(g.s, budget); i++) strip.append(el('i', { class: 'blk s', title: 'unchanged' }));
+      if (g.s > budget) strip.append(el('span', { class: 'blk-more', text: `+${g.s - budget}` }));
+      return el('div', { class: 'cgroup' },
+        el('div', { class: 'cgroup-head' }, el('strong', { text: g.g }), el('span', { class: 'muted', text: changeText(g) })), strip);
+    }
+
+    const node = el('section', { class: 'cmap' + (dry ? ' dry' : '') },
+      el('div', { class: 'cmap-head' }, el('h3', { text: MAP_NAMES[m.t] || m.t }),
+        el('span', { class: 'muted cmap-sum', text: (dry && (total.n + total.u + total.d) ? 'would be: ' : '') + changeText(total, total.s) })),
+      changed.length ? changed.map(group) : el('p', { class: 'muted small', text: 'Nothing to upload or remove here.' }),
+      same.length ? el('details', { class: 'cgroup-same' },
+        el('summary', { text: `${same.length} unchanged ${same.length === 1 ? 'group' : 'groups'}` }), same.map(group)) : null);
+    return { node, blocks, sig: mapSig(m) };
+  }
+
+  function advanceMap(r, m, job, current) {
+    const finished = job.state === 'done';
+    const deletesDone = finished || !current || (m.del > 0 && m.deld >= m.del);  // an earlier map's target is finished
+    let live = 0;
+    for (const b of r.blocks) {
+      if (job.kind === 'check') continue;  // a check changes nothing: the blocks stay as "to do"
+      const up = b.e === 0 || m.done >= b.e;
+      const done = up && (!b.del || deletesDone);
+      b.node.classList.toggle('done', done);
+      // The next few still to go are the ones in flight (uploads run in plan order).
+      const going = !done && job.state === 'running' && current && live < 6 && (b.st === 'd' ? m.done >= m.up : true);
+      b.node.classList.toggle('live', going);
+      if (going) live++;
+    }
   }
 
   $$('[data-publish]').forEach((b) => b.addEventListener('click', async () => {

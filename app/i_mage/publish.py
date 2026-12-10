@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import shutil
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
@@ -64,6 +65,127 @@ def make_plan(objects: dict[str, Obj], existing: dict[str, Existing], prune: boo
     return plan
 
 
+# ----- the change map: what a publish does, one block per photo or page (the admin draws it) ----------------
+# Builders tag each Obj with `unit = (unit id, group, label)`: every tile and width of a photo is one unit,
+# grouped by gallery or share. Removed files have no Obj any more, so the last run's labels are remembered
+# (`memory`, a small JSON file) to say WHAT was removed. A map is printed as one `@map {json}` line; the
+# progress lines that follow (`uploaded n/N`, `deleted n/N`) advance it: a unit is done once the upload
+# count passes its last file (`e`, 1-based, in plan order) and, if it lost files, once deletes finished.
+
+MAP_CAP = 400  # changed blocks listed per group; the rest only counted
+
+
+def guess_unit(key: str, shares: bool) -> str:
+    parts = key.split('/')
+    if not shares:
+        return f'r/{parts[1]}/' if parts[0] == 'r' and len(parts) > 2 else key
+    if len(parts) >= 2 and parts[0] != '_app' and not parts[0].startswith('.'):
+        return f'{parts[0]}/page' if len(parts) == 2 else f'{parts[0]}/?'
+    return key
+
+
+def _fallback(unit: str, shares: bool) -> tuple[str, str]:
+    if not shares:
+        if unit.startswith('r/'):
+            return 'Removed', 'A photo'
+        if unit.endswith('/index.html'):
+            return 'Removed', unit[:-len('/index.html')] + ' (gallery page)'
+        return 'Site', unit
+    if unit.endswith('/page'):
+        return 'Removed', f'Share {unit[:-5]} (page)'
+    if unit.endswith('/?'):
+        return 'Removed', f'Share {unit[:-2]} (photo files)'
+    return 'Share viewer', unit
+
+
+def change_map(name: str, objects: dict[str, Obj], existing: dict[str, Existing], plan: 'Plan',
+               shares: bool = False, memory: str | None = None, cap: int = MAP_CAP) -> dict:
+    try:
+        with open(memory or '') as f:
+            prev = json.load(f)
+    except (OSError, ValueError):
+        prev = {}
+    prev_units, prev_keys = prev.get('units', {}), prev.get('keys', {})
+    up_index = {o.key: i + 1 for i, o in enumerate(plan.uploads)}
+    deleting = set(plan.deletes)
+    units: dict[str, dict] = {}
+
+    def unit(key: str, obj: Obj | None) -> dict:
+        tag = getattr(obj, 'unit', None) if obj is not None else None
+        if tag:
+            uid, group, label = tag
+        else:
+            uid = prev_keys.get(key) or guess_unit(key, shares)
+            group, label = prev_units.get(uid) or _fallback(uid, shares)
+        u = units.get(uid)
+        if u is None:
+            u = units[uid] = {'g': group, 'l': label, 'have': 0, 'had': 0, 'e': 0, 'del': 0}
+        return u
+
+    for key, obj in objects.items():
+        u = unit(key, obj)
+        u['have'] += 1
+        if key in existing:
+            u['had'] += 1
+        u['e'] = max(u['e'], up_index.get(key, 0))
+    for key in deleting:
+        unit(key, None)['del'] += 1
+    groups: dict[str, dict] = {}
+    for uid, u in units.items():
+        if not u['have']:
+            state = 'd'
+        elif u['e'] == 0 and not u['del']:
+            state = 's'
+        else:
+            state = 'n' if u['had'] == 0 else 'u'
+        g = groups.setdefault(u['g'], {'g': u['g'], 'n': 0, 'u': 0, 'd': 0, 's': 0, 'items': [], 'more': 0})
+        g[state] += 1
+        if state == 's':
+            continue
+        if len(g['items']) < cap:
+            g['items'].append([u['l'], state, u['e'], 1 if u['del'] else 0])
+        else:
+            g['more'] += 1
+    order = {g: i for i, g in enumerate(dict.fromkeys(u['g'] for u in units.values()))}
+    tail = ('Site', 'Share viewer', 'Removed')  # shared files after the galleries and shares
+    out = sorted(groups.values(), key=lambda g: (g['n'] + g['u'] + g['d'] == 0, g['g'] in tail,
+                                                 tail.index(g['g']) if g['g'] in tail else 0, order[g['g']]))
+    for g in out:
+        g['items'].sort(key=lambda it: (it[2] or 1 << 30, it[0]))
+    if memory and objects:
+        keep = {'units': {uid: [u['g'], u['l']] for uid, u in units.items() if u['have']},
+                'keys': {k: o.unit[0] for k, o in objects.items()
+                         if getattr(o, 'unit', None) and o.unit[0] != guess_unit(k, shares)}}
+        memory_next[memory] = keep
+    return {'t': name, 'up': len(plan.uploads), 'del': len(plan.deletes), 'groups': out}
+
+
+memory_next: dict[str, dict] = {}  # written by remember() once a publish really happened
+
+
+def remember(memory: str | None) -> None:
+    data = memory_next.pop(memory or '', None)
+    if data is None:
+        return
+    tmp = memory + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(data, f, separators=(',', ':'))
+    os.replace(tmp, memory)
+
+
+class _Progress:
+    """`uploaded n/N` lines: often enough to animate, never more than ~4 a second."""
+
+    def __init__(self, log, total: int, word: str = 'uploaded'):
+        self.log, self.total, self.word, self.last = log, total, word, 0.0
+
+    def __call__(self, done: int) -> None:
+        now = time.monotonic()
+        if done == self.total or now - self.last >= 0.25:
+            self.last = now
+            self.log(f'  {self.word} {done}/{self.total}')
+
+
 def _check_ownership(existing: dict[str, Existing], adopt: bool, where: str, marker: str, protected: tuple) -> None:
     ours = marker in existing
     others = [k for k in existing if not (protected and k.startswith(protected))]
@@ -101,14 +223,20 @@ class FolderTarget:
         return h.hexdigest()
 
     def sync(self, objects: dict[str, Obj], prune: bool = True, dry_run: bool = False, adopt: bool = False,
-             workers: int = 8, log=print, marker: str = MARKER, protected: tuple = PROTECTED_PREFIXES) -> Plan:
+             workers: int = 8, log=print, marker: str = MARKER, protected: tuple = PROTECTED_PREFIXES,
+             name: str = 'site', memory: str | None = None, show_map: bool = True) -> Plan:
         existing = self.existing()
         _check_ownership(existing, adopt, self.root, marker, protected)
         plan = make_plan(objects, existing, prune, self._md5, protected)
         log(f'{self.root}: {plan.summary()}')
+        if show_map:
+            log('@map ' + json.dumps(change_map(name, objects, existing, plan, name == 'shares', memory),
+                                     separators=(',', ':'), ensure_ascii=False))
         if dry_run:
             return plan
-        for obj in plan.uploads:
+        progress = _Progress(log, len(plan.uploads))
+        for n, obj in enumerate(plan.uploads):
+            progress(n)
             dest = os.path.join(self.root, obj.key)
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             tmp = dest + '.tmp'
@@ -126,8 +254,13 @@ class FolderTarget:
                 with open(tmp, 'wb') as f:
                     f.write(obj.read())
             os.replace(tmp, dest)
+        if plan.uploads:
+            progress(len(plan.uploads))
         for key in plan.deletes:
             os.remove(os.path.join(self.root, key))
+        if plan.deletes:
+            log(f'  deleted {len(plan.deletes)}/{len(plan.deletes)}')
+        remember(memory)
         # remove folders left empty
         for dirpath, dirs, files in sorted(os.walk(self.root), key=lambda t: -len(t[0])):
             if dirpath != self.root and not os.listdir(dirpath):
@@ -178,23 +311,27 @@ class S3Target:
             self.client.put_object(Body=obj.read(), **args)
 
     def sync(self, objects: dict[str, Obj], prune: bool = True, dry_run: bool = False, adopt: bool = False,
-             workers: int = 16, log=print, marker: str = MARKER, protected: tuple = PROTECTED_PREFIXES) -> Plan:
+             workers: int = 16, log=print, marker: str = MARKER, protected: tuple = PROTECTED_PREFIXES,
+             name: str = 'site', memory: str | None = None, show_map: bool = True) -> Plan:
         existing = self.existing()
         _check_ownership(existing, adopt, self.describe(), marker, protected)
         plan = make_plan(objects, existing, prune, protected=protected)
         log(f'{self.describe()}: {plan.summary()}')
+        if show_map:
+            log('@map ' + json.dumps(change_map(name, objects, existing, plan, name == 'shares', memory),
+                                     separators=(',', ':'), ensure_ascii=False))
         if dry_run:
             return plan
         groups: list[list[Obj]] = [[], [], []]
         for obj in plan.uploads:
             groups[0 if obj.immutable else 2 if obj.key.endswith('.html') else 1].append(obj)
         done = 0
+        progress = _Progress(log, len(plan.uploads))
         with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
             for group in groups:  # a group finishes before the next starts: pages never go up early
-                for _ in pool.map(self._put, group):
+                for _ in pool.map(self._put, group):  # in order: `done` = the first `done` of the plan
                     done += 1
-                    if done % 100 == 0 or done == len(plan.uploads):
-                        log(f'  uploaded {done}/{len(plan.uploads)}')
+                    progress(done)
         for i in range(0, len(plan.deletes), 1000):
             batch = plan.deletes[i:i + 1000]
             resp = self.client.delete_objects(Bucket=self.bucket, Delete={
@@ -202,6 +339,8 @@ class S3Target:
             errors = resp.get('Errors') or []
             if errors:
                 raise PublishError(f'could not delete {len(errors)} object(s), e.g. {errors[0]}')
+            log(f'  deleted {i + len(batch)}/{len(plan.deletes)}')
+        remember(memory)
         return plan
 
     # ----- bucket setup ------------------------------------------------------------------------------

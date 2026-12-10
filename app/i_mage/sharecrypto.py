@@ -107,12 +107,16 @@ class ShareKeys:
             raise ShareCryptoError('content key must be 32 bytes')
         self._aead = AESGCM(_hkdf(content, b'', 'i-mage enc v1'))
         self._name_key = _hkdf(content, b'', 'i-mage name v1')
+        self._iv_key = _hkdf(content, b'', 'i-mage iv v1')
 
     def name(self, logical: str) -> str:
         return hmac.new(self._name_key, logical.encode(), hashlib.sha256).hexdigest()[:32]
 
     def encrypt(self, logical: str, data: bytes) -> bytes:
-        iv = os.urandom(12)
+        # Synthetic IV: derived from the object's name AND its content, so the same content always encrypts
+        # to the same bytes (publish skips it: nothing changed) while different content - or the same
+        # content under another name - never shares a nonce. Readers just take the IV from the blob.
+        iv = hmac.new(self._iv_key, logical.encode() + b'\0' + hashlib.sha256(data).digest(), hashlib.sha256).digest()[:12]
         return iv + self._aead.encrypt(iv, data, logical.encode())
 
     def decrypt(self, logical: str, blob: bytes) -> bytes:

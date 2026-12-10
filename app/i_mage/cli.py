@@ -171,8 +171,10 @@ def cmd_build(cfg: Config, args) -> int:
     site_objects, share_objects = built
     out = args.out or os.path.join(cfg.data_dir, 'site')
     kw = dict(prune=not args.no_prune, dry_run=args.dry_run, adopt=args.adopt)
-    FolderTarget(out).sync(site_objects, **kw)
-    FolderTarget(os.path.join(out, 'shares')).sync(share_objects, marker=SHARES_MARKER, protected=(), **kw)
+    memory = os.path.join(cfg.data_dir, 'build-labels-{}.json')
+    FolderTarget(out).sync(site_objects, memory=memory.format('site'), **kw)
+    FolderTarget(os.path.join(out, 'shares')).sync(share_objects, marker=SHARES_MARKER, protected=(), name='shares',
+                                                   memory=memory.format('shares'), **kw)
     if not args.dry_run:
         print(f'Site written to {out}. Preview: python -m i_mage serve --dir {out}')
     return 0
@@ -196,10 +198,12 @@ def _publish(cfg: Config, args, site: bool = True) -> int:
     kw = dict(prune=not getattr(args, 'no_prune', False), dry_run=getattr(args, 'dry_run', False),
               adopt=getattr(args, 'adopt', False), workers=cfg.publish_workers)
     uploaded = deleted = 0
+    memory = os.path.join(cfg.data_dir, 'publish-labels-{}.json')  # what each published file was (for removals)
     if site:
-        plan = target.sync(site_objects, **kw)
+        plan = target.sync(site_objects, memory=memory.format('site'), **kw)
         uploaded, deleted = len(plan.uploads), len(plan.deletes)
-    plan = target.child(SHARES_PREFIX).sync(share_objects, marker=SHARES_MARKER, protected=(), **kw)
+    plan = target.child(SHARES_PREFIX).sync(share_objects, marker=SHARES_MARKER, protected=(), name='shares',
+                                            memory=memory.format('shares'), **kw)
     uploaded, deleted = uploaded + len(plan.uploads), deleted + len(plan.deletes)
     if not kw['dry_run']:
         print(f'Published in {time.time() - t0:.1f}s: {uploaded} uploaded, {deleted} deleted')

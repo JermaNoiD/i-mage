@@ -208,6 +208,7 @@ class Ingester:
 QUEUED, RUNNING, DONE, FAILED, CANCELLED = 'queued', 'running', 'done', 'failed', 'cancelled'
 _RENDER = re.compile(r'^\[(\d+)/(\d+)\]')
 _UPLOADED = re.compile(r'uploaded (\d+)/(\d+)')
+_DELETED = re.compile(r'^  deleted (\d+)/(\d+)')
 _PLAN = re.compile(r': (\d+) to upload, (\d+) unchanged, (\d+) to delete')
 
 
@@ -227,17 +228,43 @@ class Job:
     returncode: int | None = None
     summary: str = ''
     lines: collections.deque = field(default_factory=lambda: collections.deque(maxlen=3000))
+    maps: list = field(default_factory=list)  # publish's change maps (`@map` lines), advanced by progress lines
+    saved_changes: dict | None = None  # changes() of an old job whose maps were dropped from the history file
     _proc: subprocess.Popen | None = None
 
     def to_dict(self, log_lines: int = 0) -> dict:
         d = {'id': self.id, 'kind': self.kind, 'title': self.title, 'state': self.state, 'created': self.created,
              'started': self.started, 'finished': self.finished, 'phase': self.phase, 'done': self.done,
              'total': self.total, 'returncode': self.returncode, 'summary': self.summary}
+        d['changes'] = self.changes()
         if log_lines:
             d['log'] = list(self.lines)[-log_lines:]
+            d['maps'] = self.maps
         return d
 
+    def changes(self) -> dict | None:
+        """Blocks added / updated / removed across the maps (None: not a publish, or from before maps)."""
+        if not self.maps:
+            return self.saved_changes
+        out = {'n': 0, 'u': 0, 'd': 0}
+        for m in self.maps:
+            for g in m['groups']:
+                for k in out:
+                    out[k] += g[k]
+        return out
+
     def feed(self, line: str) -> None:
+        if line.startswith('@map '):
+            try:
+                m = json.loads(line[5:])
+            except ValueError:
+                return
+            m['done'] = m['deld'] = 0
+            self.maps.append(m)
+            return
+        m = _DELETED.match(line)
+        if m and self.maps:
+            self.maps[-1]['deld'] = int(m.group(1))
         self.lines.append(line)
         m = _RENDER.match(line)
         if m:
@@ -254,6 +281,8 @@ class Job:
         m = _UPLOADED.search(line)
         if m:
             self.phase, self.done, self.total = 'Uploading', int(m.group(1)), int(m.group(2))
+            if self.maps:
+                self.maps[-1]['done'] = self.done
             return
         if line.startswith(('Published in', 'Site written', 'Built ')):
             self.summary = line
@@ -283,6 +312,8 @@ class Jobs:
                               started=d['started'], finished=d['finished'], phase=d['phase'], done=d['done'],
                               total=d['total'], returncode=d['returncode'], summary=d['summary'])
                     job.lines.extend(d.get('log', []))
+                    job.maps = d.get('maps') or []
+                    job.saved_changes = d.get('changes')
                     if job.state in (QUEUED, RUNNING):  # the admin restarted under it
                         job.state, job.summary = FAILED, 'Interrupted: the admin restarted while this ran.'
                     self._jobs[job.id] = job
@@ -291,7 +322,10 @@ class Jobs:
 
     def _save_history(self) -> None:
         with self._lock:
-            data = [j.to_dict(log_lines=400) for j in self._jobs.values()]
+            jobs = list(self._jobs.values())
+            data = [j.to_dict(log_lines=400) for j in jobs]
+            for d in data[:-10]:  # change maps only for the latest few: they can be big
+                d.pop('maps', None)
         tmp = self.history_path + '.tmp'
         os.makedirs(os.path.dirname(self.history_path), mode=0o700, exist_ok=True)
         with open(tmp, 'w') as f:

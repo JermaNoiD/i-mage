@@ -26,7 +26,7 @@ from datetime import datetime, timedelta, timezone
 from . import sharecrypto as sc
 from .formats import mime_of
 from .library import Library, LibraryError
-from .site_builder import IMMUTABLE, Obj, SiteBuilder
+from .site_builder import _asset_label, IMMUTABLE, Obj, SiteBuilder
 
 SHARES_PREFIX = 'shares/'
 SHARES_MARKER = '.i-mage-shares'
@@ -182,8 +182,11 @@ class EncObj(Obj):
         return n + sc.OVERHEAD
 
     @property
-    def md5(self) -> str:  # ciphertext changes every time (random IV): never equal, always re-sent
-        return 'encrypted'
+    def md5(self) -> str:
+        # Encryption is deterministic (synthetic IV), so unchanged content gives the same bytes and is
+        # skipped. Only asked for mutable objects whose size already matches (small: indexes, manifests).
+        import hashlib
+        return hashlib.md5(self.read()).hexdigest()
 
     @property
     def publishable_path(self) -> str | None:
@@ -238,6 +241,17 @@ class ShareBuilder:
             if not share.active(now):  # only the generic page stays: it tells the client the gallery ended
                 objects[f'{share.id}/index.html'] = self._page(share, assets, None)
         objects[SHARES_MARKER] = Obj(SHARES_MARKER, 'application/json', NO_STORE, data=b'{"app":"i-mage"}')
+        titles = {sh.id: sh.title or (galleries[sh.id].title if sh.id in galleries else '') or sh.id[:8]
+                  for sh in everything}
+        for k, o in objects.items():
+            if o.unit is not None:
+                continue
+            sid = k.split('/', 1)[0]
+            if '/' in k and sid != '_app':  # an ended share's page, or a share's own page files
+                ended = '' if sid in galleries else ' (ended)'
+                o.unit = (f'{sid}/page', f'Share · {titles.get(sid, sid)}{ended}', 'Share page')
+            else:
+                o.unit = (k, 'Share viewer', 'Marker' if k == SHARES_MARKER else _asset_label(k))
         return objects
 
     def _share(self, share: Share, gallery, assets: dict, objects: dict) -> None:
@@ -247,10 +261,13 @@ class ShareBuilder:
         ids: set = set()
         photos = []
 
-        def add(logical: str, **kw) -> None:
+        group = f'Share · {share.title or gallery.title}'
+        page = (f'{base}page', group, 'Share page')
+
+        def add(logical: str, unit: tuple = page, **kw) -> None:
             name = keys.name(logical)
             key = f'{base}o/{name}.bin'  # an extension: the proxy treats extension-less paths as folders
-            objects[key] = EncObj(key, 'application/octet-stream', IMMUTABLE, keys=keys, logical=logical, **kw)
+            objects[key] = EncObj(key, 'application/octet-stream', IMMUTABLE, keys=keys, logical=logical, unit=unit, **kw)
 
         wm = self.sb.watermark_for(gallery)
         cover_entry = None
@@ -259,13 +276,14 @@ class ShareBuilder:
             m = e['manifest']
             ck = self.sb.publish_folder(e['key'], m)[2:-1]  # r/<ck>/ -> <ck>
             folder = self.sb.store.folder(e['key'])
+            unit = (f'{base}p/{ck}', group, photo.name)
             for w in m['widths']:
-                add(f'w/{ck}/{w["width"]}', path=os.path.join(folder, w['file']))
+                add(f'w/{ck}/{w["width"]}', unit, path=os.path.join(folder, w['file']))
             tiles = m.get('tiles') or {}
             for lv in tiles.get('levels', []):
                 for c in range(lv['cols']):
                     for r in range(lv['rows']):
-                        add(f't/{ck}/{lv["level"]}/{c}_{r}', path=os.path.join(folder, 'tiles', str(lv['level']), f'{c}_{r}.jpg'))
+                        add(f't/{ck}/{lv["level"]}/{c}_{r}', unit, path=os.path.join(folder, 'tiles', str(lv['level']), f'{c}_{r}.jpg'))
             entry = self.sb.photo_json(e)
             entry['ck'] = ck
             if cover_entry is None or (gallery.cover and photo.name == gallery.cover.name):
@@ -274,7 +292,7 @@ class ShareBuilder:
                 size = os.path.getsize(photo.path)
                 chunks = max(1, -(-size // CHUNK))
                 for i in range(chunks):
-                    add(f'o/{e["content_key"]}/{i}', path=photo.path, offset=i * CHUNK, length=min(CHUNK, size - i * CHUNK))
+                    add(f'o/{e["content_key"]}/{i}', unit, path=photo.path, offset=i * CHUNK, length=min(CHUNK, size - i * CHUNK))
                 entry['o'] = {'n': photo.name, 's': size, 'k': e['content_key'], 'c': chunks, 'm': mime_of(photo.name)}
             photos.append(entry)
         site = self.sb.site

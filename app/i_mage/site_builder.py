@@ -22,7 +22,7 @@ import json
 import mimetypes
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
@@ -49,6 +49,7 @@ class Obj:
     data: bytes | None = None
     _size: int | None = None
     _md5: str | None = None
+    unit: tuple | None = field(default=None, repr=False, compare=False)  # (id, group, label): publish's change map
 
     @property
     def immutable(self) -> bool:
@@ -84,6 +85,16 @@ class Obj:
         """A file whose bytes ARE this object (safe to link/stream as is), else None: use read().
         Subclasses that transform their source (encryption) must return None."""
         return self.path if self.data is None else None
+
+
+def _asset_label(key: str) -> str:
+    """'assets/site-3cb4c2446e.css' -> 'Styles'; fonts and logos keep their own names."""
+    base = key.rsplit('/', 1)[-1]
+    if base.endswith('.css'):
+        return 'Styles'
+    if base.endswith('.js'):
+        return f"{base.rsplit('-', 1)[0].replace('-', ' ').capitalize()} script"
+    return base.split('-', 1)[-1] if '/u/' in key else base
 
 
 def _ctype(name: str) -> str:
@@ -221,8 +232,8 @@ class SiteBuilder:
         """r/<content key>-<settings hash>/: changes whenever the renditions' bytes could change."""
         return f'r/{key}-{hashlib.sha256(manifest["pipeline"].encode()).hexdigest()[:8]}/'
 
-    def _photo_objects(self, key: str, manifest: dict, objects: dict[str, Obj]) -> str:
-        """Add a photo's renditions + tiles; returns its folder in the site."""
+    def _photo_objects(self, key: str, manifest: dict, objects: dict[str, Obj], label: tuple = ('', '')) -> str:
+        """Add a photo's renditions + tiles; returns its folder in the site. `label`: (gallery, photo name)."""
         folder = self.publish_folder(key, manifest)
         src = self.store.folder(key)
         for dirpath, _dirs, files in os.walk(src):
@@ -231,7 +242,9 @@ class SiteBuilder:
                     continue  # manifest.json stays private: it holds the source file name
                 full = os.path.join(dirpath, name)
                 rel = os.path.relpath(full, src).replace(os.sep, '/')
-                objects[folder + rel] = Obj(folder + rel, 'image/jpeg', IMMUTABLE, path=full)
+                prev = objects.get(folder + rel)  # a photo in two galleries counts for the first
+                objects[folder + rel] = Obj(folder + rel, 'image/jpeg', IMMUTABLE, path=full,
+                                            unit=prev.unit if prev else (folder, *label))
         return folder
 
     def _photo_entry(self, photo: Photo, ids: set, watermark=None) -> dict:
@@ -259,7 +272,7 @@ class SiteBuilder:
             photos = []
             for e in entries:
                 entry = self.photo_json(e)
-                entry['p'] = self._photo_objects(e['key'], e['manifest'], objects)
+                entry['p'] = self._photo_objects(e['key'], e['manifest'], objects, (g.title, e['name']))
                 photos.append(entry)
             cover = next((p for p, e in zip(photos, entries) if g.cover and e['name'] == g.cover.name), photos[0])
             cards.append({'gallery': g, 'photos': photos, 'cover': cover})
@@ -276,6 +289,13 @@ class SiteBuilder:
         objects['404.html'] = self._page('404.html', '404.html', '/', assets)
         objects[MARKER] = Obj(MARKER, 'application/json', 'no-store',
                               data=json.dumps({'app': 'i-mage', 'version': __version__}).encode())
+        for card in cards:
+            g = card['gallery']
+            objects[f'{g.slug}/index.html'].unit = (f'{g.slug}/index.html', g.title, 'Gallery page')
+        labels = {'index.html': 'Home page', '404.html': 'Not-found page', MARKER: 'Site marker'}
+        for k, o in objects.items():
+            if o.unit is None:
+                o.unit = (k, 'Site', labels.get(k) or _asset_label(k))
         return objects
 
     def photo_json(self, e: dict) -> dict:
