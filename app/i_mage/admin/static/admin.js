@@ -180,6 +180,162 @@ function dialogForm(dialog, onSave) {
   });
 }
 
+/* ----- dropdowns -------------------------------------------------------------------------------------- */
+// Every <select> gets a styled button and list instead of the browser's own menu. The real <select> stays
+// in the page (hidden) and holds the value, so forms, `.value`, `onchange` and option edits keep working:
+// picking an item sets select.value and fires 'change'; any change to the select redraws the button.
+
+const Dropdown = {
+  open: null,  // { sel, btn, list }
+
+  enhance(sel) {
+    if (sel.dataset.dd || sel.multiple || sel.size > 1) return;
+    sel.dataset.dd = '1';
+    const label = el('span', { class: 'dd-label' });
+    const btn = el('button', { type: 'button', class: 'dd-btn', 'aria-haspopup': 'listbox', 'aria-expanded': 'false' },
+      label, el('span', { class: 'dd-caret', 'aria-hidden': 'true' }));
+    const wrap = el('span', { class: 'dd' + (sel.className ? ' ' + sel.className : '') });
+    sel.replaceWith(wrap);
+    wrap.append(sel, btn);
+    sel.classList.add('dd-native');
+    sel.tabIndex = -1;
+    sel.setAttribute('aria-hidden', 'true');
+    const name = sel.getAttribute('aria-label');
+    if (name) btn.setAttribute('aria-label', name);
+    else if (sel.closest('label')) btn.setAttribute('aria-label', sel.closest('label').firstChild?.textContent?.trim() || '');
+    const sync = () => {
+      const o = sel.options[sel.selectedIndex];
+      label.textContent = o ? o.textContent : '';
+      btn.disabled = sel.disabled;
+      btn.title = o && label.scrollWidth > label.clientWidth ? o.textContent : '';
+    };
+    sel._ddSync = sync;
+    // `select.value = x` changes no attribute, so watch the setters as well as the DOM.
+    for (const prop of ['value', 'selectedIndex']) {
+      const d = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, prop);
+      Object.defineProperty(sel, prop, { configurable: true, get() { return d.get.call(this); }, set(v) { d.set.call(this, v); sync(); } });
+    }
+    new MutationObserver(sync).observe(sel, { childList: true, subtree: true, characterData: true, attributes: true });
+    sel.addEventListener('change', sync);
+    sel.addEventListener('focus', () => btn.focus());  // a click on the <label> text
+    btn.addEventListener('click', () => (Dropdown.open && Dropdown.open.sel === sel ? Dropdown.close() : Dropdown.show(sel, btn)));
+    btn.addEventListener('keydown', (e) => {
+      if (['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(e.key) && !(Dropdown.open && Dropdown.open.sel === sel)) {
+        e.preventDefault();
+        Dropdown.show(sel, btn);
+      }
+    });
+    sync();
+  },
+
+  show(sel, btn) {
+    this.close();
+    const list = el('div', { class: 'dd-list', role: 'listbox', tabindex: '-1' });
+    const items = Array.from(sel.options).map((o, i) => {
+      const item = el('div', { class: 'dd-item' + (o.disabled ? ' disabled' : ''), role: 'option',
+        'aria-selected': String(i === sel.selectedIndex), text: o.textContent });
+      item.addEventListener('pointerdown', (e) => e.preventDefault());  // keep focus on the list
+      item.addEventListener('click', () => { if (!o.disabled) this.pick(i); });
+      item.addEventListener('pointermove', () => this.hi(i));
+      list.append(item);
+      return item;
+    });
+    // Inside a modal <dialog> the list must live in the dialog (the top layer), else it draws underneath.
+    (btn.closest('dialog[open]') || document.body).append(list);
+    this.open = { sel, btn, list, items, at: -1, typed: '', typedAt: 0 };
+    btn.setAttribute('aria-expanded', 'true');
+    btn.closest('.dd').classList.add('open');
+    this.place();
+    this.hi(Math.max(0, sel.selectedIndex), true);
+    list.addEventListener('keydown', (e) => this.key(e));
+    list.addEventListener('focusout', (e) => { if (!list.contains(e.relatedTarget) && e.relatedTarget !== btn) this.close(); });
+    list.focus({ preventScroll: true });
+  },
+
+  place() {
+    const { btn, list } = this.open;
+    const r = btn.getBoundingClientRect();
+    const below = innerHeight - r.bottom - 8, above = r.top - 8;
+    const up = below < 180 && above > below;
+    list.style.minWidth = r.width + 'px';  // CSSOM, not a style attribute: the CSP allows no inline styles
+    list.style.maxHeight = Math.min(352, (up ? above : below) - 6) + 'px';
+    list.style.left = Math.max(8, Math.min(r.left, innerWidth - list.offsetWidth - 8)) + 'px';
+    if (up) { list.style.top = ''; list.style.bottom = (innerHeight - r.top + 4) + 'px'; } else { list.style.bottom = ''; list.style.top = (r.bottom + 4) + 'px'; }
+    list.classList.toggle('up', up);
+  },
+
+  hi(i, scroll) {
+    const o = this.open;
+    if (!o || i < 0 || i >= o.items.length) return;
+    if (o.items[o.at]) o.items[o.at].classList.remove('hi');
+    o.at = i;
+    o.items[i].classList.add('hi');
+    if (scroll) o.items[i].scrollIntoView({ block: 'nearest' });
+  },
+
+  step(from, d) {
+    const o = this.open;
+    for (let i = from + d; i >= 0 && i < o.items.length; i += d) if (!o.sel.options[i].disabled) return i;
+    return from;
+  },
+
+  key(e) {
+    const o = this.open;
+    if (!o) return;
+    const n = o.items.length;
+    if (e.key === 'ArrowDown') { e.preventDefault(); this.hi(this.step(o.at, 1), true); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); this.hi(this.step(o.at, -1), true); }
+    else if (e.key === 'Home') { e.preventDefault(); this.hi(this.step(-1, 1), true); }
+    else if (e.key === 'End') { e.preventDefault(); this.hi(this.step(n, -1), true); }
+    else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (o.at >= 0 && !o.sel.options[o.at].disabled) this.pick(o.at); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); this.close(true); }  // not the dialog
+    else if (e.key === 'Tab') { this.close(true); }
+    else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) {  // type to jump
+      const now = performance.now();
+      o.typed = (now - o.typedAt < 700 ? o.typed : '') + e.key.toLowerCase();
+      o.typedAt = now;
+      const hit = Array.from(o.sel.options).findIndex((opt) => !opt.disabled && opt.textContent.trim().toLowerCase().startsWith(o.typed));
+      if (hit >= 0) this.hi(hit, true);
+    }
+  },
+
+  pick(i) {
+    const { sel } = this.open;
+    this.close(true);
+    if (sel.selectedIndex === i) return;
+    sel.selectedIndex = i;
+    sel.dispatchEvent(new Event('input', { bubbles: true }));
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  },
+
+  close(refocus) {
+    const o = this.open;
+    if (!o) return;
+    this.open = null;
+    o.list.remove();
+    o.btn.setAttribute('aria-expanded', 'false');
+    o.btn.closest('.dd')?.classList.remove('open');
+    if (refocus) o.btn.focus({ preventScroll: true });
+  },
+
+  start() {
+    $$('select').forEach((s) => this.enhance(s));
+    new MutationObserver((records) => {
+      for (const r of records) for (const n of r.addedNodes) {
+        if (n.nodeType !== 1) continue;
+        if (n.tagName === 'SELECT') this.enhance(n);
+        else n.querySelectorAll?.('select').forEach((s) => this.enhance(s));
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+    document.addEventListener('pointerdown', (e) => {
+      const o = this.open;
+      if (o && !o.list.contains(e.target) && !o.btn.contains(e.target)) this.close();
+    }, true);
+    addEventListener('resize', () => this.close());
+    addEventListener('scroll', (e) => { if (this.open && !this.open.list.contains(e.target)) this.place(); }, true);
+  },
+};
+
 /* ----- status in the top bar ----------------------------------------------------------------------- */
 
 const Status = {
@@ -1939,7 +2095,7 @@ Pages.settings = () => {
     if (f.kind === 'choice') {
       input = el('select', { onchange: (e) => save(e.target.value) }, f.choices.map(([v, label]) => el('option', { value: v, selected: v === value }, label)));
     } else if (f.kind === 'asset') {  // an image uploaded on the Site tab; the page reloads so the top bar shows it
-      const opts = [['', f.key === 'branding.logo' ? 'The I-Mage hood' : '(none)'], ...images.map((n) => [n, n])];
+      const opts = [['', f.key === 'branding.logo' ? 'The I-Mage hat' : '(none)'], ...images.map((n) => [n, n])];
       if (value && !images.includes(value)) opts.push([value, value + ' (missing)']);
       input = el('select', { onchange: async (e) => { await save(e.target.value); location.reload(); } },
         opts.map(([v, label]) => el('option', { value: v, selected: v === (value || '') }, label)));
@@ -2290,6 +2446,7 @@ Pages.site = () => {
 };
 
 document.addEventListener('DOMContentLoaded', () => {
+  Dropdown.start();
   const page = document.body.dataset.page;
   if (page && Pages[page]) Pages[page]();
   if ($('.topbar')) Status.poll();

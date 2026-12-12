@@ -370,10 +370,34 @@
     }, { passive: false });
     stage.addEventListener('touchend', function (e) { e.preventDefault(); touchChange(e); }, { passive: false });
     stage.addEventListener('touchcancel', touchChange);
+    // Wheel events: a trackpad pinch (ctrlKey) or a mouse wheel zooms; a two-finger trackpad scroll pans,
+    // like a map. Browsers don't say which device sent a scroll, so tell them apart by their shape: a
+    // trackpad scrolls in small, often fractional steps and sideways too; a wheel clicks in big, even
+    // notches (or whole lines). A run of events counts as one gesture, so one scroll never flips mode.
+    var wheelMode = '', wheelAt = 0;
+    function wheelKind(e) {
+      if (e.ctrlKey) return 'zoom';
+      if (e.deltaMode !== 0) return 'mouse';  // lines/pages: a wheel (Firefox)
+      if (e.deltaX !== 0) return 'pad';  // sideways: a trackpad (or a tilt wheel, which should pan too)
+      var dy = Math.abs(e.deltaY);
+      if (e.wheelDeltaY && Math.abs(e.wheelDeltaY) === dy * 3) return 'pad';  // Chrome/Safari on a trackpad
+      if (e.wheelDeltaY && Math.abs(e.wheelDeltaY) % 120 === 0) return 'mouse';  // whole notches
+      if (dy % 1 !== 0 || dy < 16) return 'pad';
+      return 'mouse';
+    }
     stage.addEventListener('wheel', function (e) {
       e.preventDefault();
+      var now = performance.now(), kind = wheelKind(e);
+      if (kind === 'zoom' || wheelMode === 'zoom' || now - wheelAt > 200 || !wheelMode) wheelMode = kind;  // ctrlKey is exact per event
+      else if (wheelMode === 'mouse' && kind === 'pad' && e.deltaX !== 0) wheelMode = 'pad';
+      wheelAt = now;
       var rect = stage.getBoundingClientRect();
-      var k = e.ctrlKey ? 0.01 : 0.0025;  // ctrlKey = trackpad pinch
+      if (wheelMode === 'pad') {
+        if (s <= 1.001) return;  // nothing to pan at fit; pinch or click to zoom
+        x -= e.deltaX; y -= e.deltaY; apply();
+        return;
+      }
+      var k = wheelMode === 'zoom' ? 0.01 : 0.0025;
       var delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
       zoomTo(s * Math.exp(-delta * k), e.clientX - rect.left, e.clientY - rect.top);
     }, { passive: false });
